@@ -1,123 +1,79 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 
-// ১. ইউজারের কার্ট ফেচ করা
+// ১. User এর cart fetch করা
 export const getCart = async (req: Request, res: Response) => {
   try {
-    const userId = (req as any).user?.id as string; 
-
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized. Please login to view cart.',
-      });
-    }
+    const userId = (req as any).user.id as string;
 
     let cart = await prisma.cart.findUnique({
       where: { userId },
       include: {
         items: {
-          include: {
-            product: true, 
-          },
+          include: { product: true },
           orderBy: { createdAt: 'desc' },
         },
       },
     });
 
+    // Cart না থাকলে তৈরি করো
     if (!cart) {
       cart = await prisma.cart.create({
         data: { userId },
-        include: {
-          items: {
-            include: { product: true },
-          },
-        },
+        include: { items: { include: { product: true } } },
       });
     }
 
-    return res.status(200).json({
-      success: true,
-      data: cart,
-    });
+    return res.status(200).json({ success: true, data: cart });
   } catch (error: any) {
-    return res.status(500).json({
-      success: false,
-      message: error.message || 'Something went wrong while fetching the cart.',
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// ২. কার্টে প্রোডাক্ট যোগ করা
+// ২. Cart এ product যোগ করা
 export const addToCart = async (req: Request, res: Response) => {
   try {
-    const userId = (req as any).user?.id as string;
+    const userId = (req as any).user.id as string;
     const { productId, quantity = 1 } = req.body;
 
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized. Please login to add items to cart.',
-      });
-    }
-
     if (!productId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Product ID is required.',
-      });
+      return res.status(400).json({ success: false, message: 'Product ID is required.' });
     }
 
-    const product = await prisma.product.findUnique({
-      where: { id: productId },
-    });
-
+    const product = await prisma.product.findUnique({ where: { id: productId } });
     if (!product) {
-      return res.status(404).json({
-        success: false,
-        message: 'Product not found.',
-      });
+      return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
-    let cart = await prisma.cart.findUnique({
-      where: { userId },
-    });
+    if (!product.isAvailable || product.stock <= 0) {
+      return res.status(400).json({ success: false, message: 'Product is not available.' });
+    }
 
+    let cart = await prisma.cart.findUnique({ where: { userId } });
     if (!cart) {
-      cart = await prisma.cart.create({
-        data: { userId },
-      });
+      cart = await prisma.cart.create({ data: { userId } });
     }
 
-    const existingCartItem = await prisma.cartItem.findFirst({
-      where: {
-        cartId: cart.id,
-        productId: productId,
-      },
+    const existingItem = await prisma.cartItem.findFirst({
+      where: { cartId: cart.id, productId },
     });
 
-    if (existingCartItem) {
+    const qty = parseInt(quantity, 10);
+
+    if (existingItem) {
       await prisma.cartItem.update({
-        where: { id: existingCartItem.id },
-        data: { quantity: existingCartItem.quantity + parseInt(quantity, 10) },
+        where: { id: existingItem.id },
+        data: { quantity: existingItem.quantity + qty },
       });
     } else {
       await prisma.cartItem.create({
-        data: {
-          cartId: cart.id,
-          productId,
-          quantity: parseInt(quantity, 10),
-        },
+        data: { cartId: cart.id, productId, quantity: qty },
       });
     }
 
     const updatedCart = await prisma.cart.findUnique({
       where: { id: cart.id },
-      include: {
-        items: {
-          include: { product: true },
-        },
-      },
+      include: { items: { include: { product: true } } },
     });
 
     return res.status(200).json({
@@ -126,31 +82,18 @@ export const addToCart = async (req: Request, res: Response) => {
       data: updatedCart,
     });
   } catch (error: any) {
-    return res.status(500).json({
-      success: false,
-      message: error.message || 'Something went wrong while adding to cart.',
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// ৩. কার্ট থেকে নির্দিষ্ট আইটেম রিমুভ করা
+// ৩. Cart থেকে item সরানো
 export const removeFromCart = async (req: Request, res: Response) => {
   try {
-    const userId = (req as any).user?.id as string;
-    const { itemId } = req.params as { itemId: string };
-
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized.',
-      });
-    }
+    const userId = (req as any).user.id as string;
+    const itemId = req.params['itemId'] as string;
 
     if (!itemId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Cart item ID is required.',
-      });
+      return res.status(400).json({ success: false, message: 'Cart item ID is required.' });
     }
 
     const cartItem = await prisma.cartItem.findUnique({
@@ -159,23 +102,14 @@ export const removeFromCart = async (req: Request, res: Response) => {
     });
 
     if (!cartItem || cartItem.cart.userId !== userId) {
-      return res.status(404).json({
-        success: false,
-        message: 'Cart item not found or unauthorized.',
-      });
+      return res.status(404).json({ success: false, message: 'Cart item not found or unauthorized.' });
     }
 
-    await prisma.cartItem.delete({
-      where: { id: itemId },
-    });
+    await prisma.cartItem.delete({ where: { id: itemId } });
 
     const updatedCart = await prisma.cart.findUnique({
       where: { userId },
-      include: {
-        items: {
-          include: { product: true },
-        },
-      },
+      include: { items: { include: { product: true } } },
     });
 
     return res.status(200).json({
@@ -184,89 +118,62 @@ export const removeFromCart = async (req: Request, res: Response) => {
       data: updatedCart,
     });
   } catch (error: any) {
-    return res.status(500).json({
-      success: false,
-      message: error.message || 'Something went wrong while removing item.',
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// ৪. গেস্ট ইউজার যখন লগইন করবে, তখন লোকালস্টোরেজ কার্ট ডাটাবেজের সাথে সিঙ্ক (Merge) করা
+// ৪. Guest login এর পর localStorage cart sync করা
 export const syncCart = async (req: Request, res: Response) => {
   try {
-    const userId = (req as any).user?.id as string;
+    const userId = (req as any).user.id as string;
     const { items } = req.body;
 
-    if (!userId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized.',
-      });
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Invalid cart items.' });
     }
 
-    if (!items || !Array.isArray(items)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid cart items format.',
-      });
-    }
-
-    let cart = await prisma.cart.findUnique({
-      where: { userId },
-    });
-
+    let cart = await prisma.cart.findUnique({ where: { userId } });
     if (!cart) {
-      cart = await prisma.cart.create({
-        data: { userId },
-      });
+      cart = await prisma.cart.create({ data: { userId } });
     }
 
-    for (const item of items) {
-      const { productId, quantity } = item;
+    const cartId = cart.id;
 
-      if (!productId || !quantity) continue;
+    // Existing items একবারে fetch করো — N+1 এড়াতে
+    const productIds = items.map((i: any) => i.productId as string);
+    const existingItems = await prisma.cartItem.findMany({
+      where: { cartId, productId: { in: productIds } },
+    });
+    const existingMap = new Map<string, typeof existingItems[0]>(existingItems.map((i) => [i.productId, i]));
 
-      const existingItem = await prisma.cartItem.findFirst({
-        where: {
-          cartId: cart.id,
-          productId,
-        },
-      });
+    await prisma.$transaction(async (tx) => {
+      for (const item of items) {
+        const { productId, quantity } = item as { productId: string; quantity: string | number };
+        if (!productId || !quantity) continue;
 
-      if (existingItem) {
-        await prisma.cartItem.update({
-          where: { id: existingItem.id },
-          data: { quantity: existingItem.quantity + parseInt(quantity, 10) },
-        });
-      } else {
-        await prisma.cartItem.create({
-          data: {
-            cartId: cart.id,
-            productId,
-            quantity: parseInt(quantity, 10),
-          },
-        });
+        const qty = parseInt(String(quantity), 10);
+        const existing = existingMap.get(productId);
+
+        if (existing) {
+          await tx.cartItem.update({
+            where: { id: existing.id },
+            data: { quantity: existing.quantity + qty },
+          });
+        } else {
+          await tx.cartItem.create({
+            data: { cartId, productId, quantity: qty },
+          });
+        }
       }
-    }
+    });
 
     const finalCart = await prisma.cart.findUnique({
       where: { userId },
-      include: {
-        items: {
-          include: { product: true },
-        },
-      },
+      include: { items: { include: { product: true } } },
     });
 
-    return res.status(200).json({
-      success: true,
-      message: 'Cart synced successfully!',
-      data: finalCart,
-    });
+    return res.status(200).json({ success: true, message: 'Cart synced successfully!', data: finalCart });
   } catch (error: any) {
-    return res.status(500).json({
-      success: false,
-      message: error.message || 'Something went wrong while syncing cart.',
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };

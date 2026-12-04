@@ -1,14 +1,13 @@
 {
   "name": "mobile-village-server",
-  "version": "1.0.0",
-  "description": "",
+  "version": "1.1.0",
+  "description": "Mobile Village Express API server",
   "main": "index.js",
   "scripts": {
     "start": "ts-node src/server.ts",
     "dev": "ts-node src/server.ts",
     "build": "tsc",
-    "start:prod": "node dist/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start:prod": "node dist/server.js"
   },
   "keywords": [],
   "author": "",
@@ -18,14 +17,17 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^20.11.0",
-    "prisma": "^6.6.0",
+    "@types/pg": "^8.23.0",
+    "prisma": "^7.10.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
   },
   "dependencies": {
-    "@prisma/client": "^6.6.0",
+    "@prisma/adapter-pg": "^7.10.0",
+    "@prisma/client": "^7.10.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.7",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
   }
 }

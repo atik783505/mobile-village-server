@@ -1,10 +1,10 @@
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 enum Role {
@@ -22,10 +22,14 @@ model User {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  sessions Session[]
-  accounts Account[]
-  cart     Cart?
-  orders   Order[]
+  sessions      Session[]
+  accounts      Account[]
+  cart          Cart?
+  orders        Order[]
+  reviews       Review[]
+  wishlistItems WishlistItem[]
+  repairBookings  RepairBooking[]
+  tradeInRequests TradeInRequest[]
 }
 
 model Session {
@@ -36,9 +40,8 @@ model Session {
   updatedAt DateTime @updatedAt
   ipAddress String?
   userAgent String?
-
-  userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Account {
@@ -68,24 +71,29 @@ model Verification {
 }
 
 model Product {
-  id               String   @id @default(uuid())
+  id               String    @id @default(uuid())
   name             String
   shortDescription String
   fullDescription  String
   category         String
   price            Float
-  stock            Int      @default(0)
+  stock            Int       @default(0)
   images           String[]
   brand            String?
-  sku              String?  @unique
+  sku              String?   @unique
   discountPrice    Float?
-  isAvailable      Boolean  @default(true)
+  saleEndsAt       DateTime?
+  isAvailable      Boolean   @default(true)
+  isFeatured   Boolean   @default(false)
+  isPreorder       Boolean   @default(false)
   specifications   Json?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
-  cartItems  CartItem[]
-  orderItems OrderItem[]
+  cartItems        CartItem[]
+  orderItems       OrderItem[]
+  reviews          Review[]
+  wishlistItems    WishlistItem[]
 }
 
 model Cart {
@@ -110,13 +118,14 @@ model CartItem {
 
 model Order {
   id              String      @id @default(uuid())
-  userId          String?  
-  user            User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  customerName    String   
+  userId          String?
+  user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  customerName    String
   shippingAddress String
   phone           String
-  
   totalPrice      Float
+  discountAmount  Float       @default(0)
+  couponCode      String?
   paymentMethod   String      @default("COD")
   orderStatus     String      @default("PENDING")
   items           OrderItem[]
@@ -129,9 +138,79 @@ model OrderItem {
   orderId   String
   order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId String
-  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
   quantity  Int
   price     Float
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model Review {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, productId])
+}
+
+model WishlistItem {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  notifyOnRestock Boolean @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+}
+
+model Coupon {
+  id           String    @id @default(uuid())
+  code         String    @unique
+  discountPct  Int
+  minOrderAmt  Float     @default(0)
+  expiresAt    DateTime?
+  isActive     Boolean   @default(true)
+  usageLimit   Int?
+  usedCount    Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model RepairBooking {
+  id          String   @id @default(uuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name        String
+  phone       String
+  phoneModel  String
+  problemType String
+  description String?
+  preferredDate DateTime
+  status      String   @default("PENDING")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model TradeInRequest {
+  id            String   @id @default(uuid())
+  userId        String?
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name          String
+  phone         String
+  oldModel      String
+  condition     String
+  expectedPrice Float
+  estimateMin   Float?
+  estimateMax   Float?
+  status        String   @default("PENDING")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 }
