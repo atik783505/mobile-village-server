@@ -40,7 +40,7 @@ function normalize(text: string): string {
 type Lang = 'bn' | 'banglish' | 'en';
 function detectLang(raw: string): Lang {
   if (/[ঀ-৿]/.test(raw)) return 'bn';
-  if (/\b(ami|amar|chai|konta|koto|dam|taka|hajar|moddhe|niche|bhalo|valo|ache|lagbe|dokan|phone|kinbo|dekhaw|dao)\b/i.test(raw)) {
+  if (/\b(ami|amar|chai|konta|koto|dam|hajar|moddhe|niche|bhalo|valo|ache|lagbe|dokan|kinbo|dekhaw|dao)\b/i.test(raw)) {
     return 'banglish';
   }
   return 'en';
@@ -52,7 +52,7 @@ function parseBudget(msg: string): { min?: number; max?: number } {
   const range = m.match(/(\d+(?:\.\d+)?)\s*(?:-|to|theke)\s*(\d+(?:\.\d+)?)\s*(hajar|haz|k|lakh|lac|হাজার|লাখ)?/);
   const mult = (unit?: string) =>
     unit === 'lakh' || unit === 'lac' || unit === 'লাখ' ? 100000 :
-    unit ? 1000 : 1;
+    unit === 'hajar' || unit === 'haz' || unit === 'k' || unit === 'হাজার' ? 1000 : 1;
   if (range) {
     const f = mult(range[3]) === 1 && Number(range[2]) < 1000 ? 1000 : mult(range[3]);
     return { min: Number(range[1]) * f, max: Number(range[2]) * f };
@@ -126,7 +126,10 @@ async function matchProducts(message: string): Promise<CardProduct[]> {
     );
     let score = 0;
     if (hint) {
-      if (hint.terms.some((t) => hay.includes(t))) score += 40;
+      // Category intent matches name/category/brand only — a charger's
+      // description mentioning "phone" must not count as a phone.
+      const hintHay = normalize(`${p.name} ${p.brand ?? ''} ${p.category}`);
+      if (hint.terms.some((t) => hintHay.includes(t))) score += 40;
       else score -= 40;
     }
     for (const token of tokens) if (hay.includes(token)) score += 10;
