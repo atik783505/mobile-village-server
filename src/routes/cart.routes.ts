@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { addToCart, getCart, removeFromCart, syncCart } from '../controllers/cart.controllers';
-import { authMiddleware } from '../middleware/auth.middleware';
+import { authMiddleware, customerMiddleware } from '../middleware/auth.middleware';
 
 const router = Router();
 
 // সব cart route এ auth middleware লাগবে
-router.use(authMiddleware);
+// Customer-only: admin accounts cannot use a cart.
+router.use(authMiddleware, customerMiddleware);
 
 router.get('/', getCart);
 router.post('/add', addToCart);

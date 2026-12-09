@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import { serverError, parseBool } from '../utils/errors';
+import { hasActiveDiscount } from '../utils/validate';
 
 // GET /api/wishlist
 export const getWishlist = async (req: Request, res: Response) => {
@@ -13,14 +15,13 @@ export const getWishlist = async (req: Request, res: Response) => {
 
     const enriched = items.map((item) => ({
       ...item,
-      hasPriceDrop: item.product.discountPrice !== null &&
-                    item.product.discountPrice < item.product.price,
+      hasPriceDrop: hasActiveDiscount(item.product),
       isOutOfStock: item.product.stock <= 0 && !item.product.isPreorder,
     }));
 
     return res.status(200).json({ success: true, count: enriched.length, data: enriched });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -31,15 +32,23 @@ export const addToWishlist = async (req: Request, res: Response) => {
     const { productId, notifyOnRestock = false } = req.body;
     if (!productId) return res.status(400).json({ success: false, message: 'productId required.' });
 
+    const product = await prisma.product.findUnique({
+      where: { id: String(productId) },
+      select: { isAvailable: true },
+    });
+    if (!product || !product.isAvailable) {
+      return res.status(404).json({ success: false, message: 'Product not found or no longer available.' });
+    }
+
     const item = await prisma.wishlistItem.upsert({
       where: { userId_productId: { userId, productId } },
-      update: { notifyOnRestock: Boolean(notifyOnRestock) },
-      create: { userId, productId, notifyOnRestock: Boolean(notifyOnRestock) },
+      update: { notifyOnRestock: parseBool(notifyOnRestock) },
+      create: { userId, productId, notifyOnRestock: parseBool(notifyOnRestock) },
       include: { product: true },
     });
     return res.status(200).json({ success: true, data: item });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -59,7 +68,7 @@ export const toggleRestockNotify = async (req: Request, res: Response) => {
     });
     return res.status(200).json({ success: true, data: updated });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -71,7 +80,7 @@ export const removeFromWishlist = async (req: Request, res: Response) => {
     await prisma.wishlistItem.deleteMany({ where: { userId, productId } });
     return res.status(200).json({ success: true, message: 'Removed from wishlist.' });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 

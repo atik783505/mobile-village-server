@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import express, { Application, Request, Response } from 'express';
+import express, { Application, NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import prisma from './config/prisma';
 import userRoutes    from './routes/user.routes';
@@ -29,10 +29,10 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'x-user-id', 'x-session-token'],
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 
 app.get('/', (_req: Request, res: Response) => {
-  res.json({ message: 'Mobile Village Server v1.3 running!' });
+  res.json({ message: 'Mobile Village Server v1.5 running!' });
 });
 
 app.get('/api/health', async (_req: Request, res: Response) => {
@@ -53,6 +53,25 @@ app.use('/api/coupons',   couponRoutes);
 app.use('/api/wishlist',  wishlistRoutes);
 app.use('/api/repairs',   repairRoutes);
 app.use('/api/trade-ins', tradeinRoutes);
+
+// Friendly JSON for unknown routes and body-parse errors — never raw
+// Express/Prisma error text or HTML.
+app.use((_req: Request, res: Response) => {
+  res.status(404).json({ success: false, message: 'Route not found.' });
+});
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  console.error('[api error]', err?.message ?? err);
+  const status =
+    err?.type === 'entity.too.large' || err?.status === 413 ? 413 :
+    err?.type === 'entity.parse.failed' || err?.status === 400 ? 400 : 500;
+  res.status(status).json({
+    success: false,
+    message:
+      status === 413 ? 'Request is too large. Please reduce the size and try again.' :
+      status === 400 ? 'Invalid request data. Please check and try again.' :
+      'Something went wrong. Please try again.',
+  });
+});
 
 app.listen(PORT, async () => {
   try {

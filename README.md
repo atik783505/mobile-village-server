@@ -3,6 +3,19 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.5.0 — 9 December 2026
+- Oversell/coupon races closed: order transaction now claims stock with a conditional decrement (stock >= quantity, still available) and coupon use with a conditional increment (active, unexpired, usedCount < usageLimit); losing a race aborts the whole order with a friendly message — applies to logged-in and guest orders
+- A supplied coupon that is invalid/inactive/expired/exhausted/below its minimum now returns a friendly 400 instead of silently charging full price; coupon create/update validate discountPct 1–90 (integer), minOrderAmt >= 0, usageLimit >= 1 or null, expiresAt a valid future date, and isActive is honoured on create
+- Product create/update validation: price > 0 finite, stock integer >= 0, discountPrice null or 0 < discount < price (cross-checked on update), images a non-empty array of http(s) URLs, name/category/descriptions non-empty with length caps; flash-sale only lists genuine live discounts (0 < discountPrice < price, sale not ended, stock > 0 or preorder); expired sale falls back to regular price in cart (discountPrice null + effectivePrice) and order totals via a shared pricing helper
+- Repair/trade-in (and order) validation: Bangladeshi mobile ^01[3-9] + 8 digits with +880/880 prefix normalised, repair preferredDate valid and not past (Asia/Dhaka today allowed), trade-in expectedPrice > 0 finite, length caps on name/phone/address/model/condition/description; reviews require integer rating 1–5 and comment <= 1000 chars
+- Public POST rate limits (in-memory per-IP, friendly 429 + Retry-After): guest order/repair/trade-in 20 per 10 min each, coupon validate 60 per 10 min; JSON body limit 100kb with friendly 413
+- Categories via DB groupBy + distinct representative image (no loading all products); admin orders/customers accept ?page=&limit= (default/cap 500, additive total/page/limit/totalPages); sales report buckets days in Asia/Dhaka and adds deliveredRevenue/deliveredRevenueByDay/deliveredOrderCount (totalRevenue unchanged)
+### v1.4.0 — 9 December 2026
+- Role separation: customerMiddleware — admin accounts get a friendly 403 on cart, wishlist, order create/my-orders, reviews, repair/trade-in create+my, coupon validate and guest order (when a token is presented); profile /me stays open to both roles
+- Product delete is now soft-delete: a product with past orders is archived (isAvailable=false, purged from carts/wishlists, `archived: true` in response) instead of failing on the order foreign key; no-order products still hard-delete; restore via PATCH { isAvailable: true }; archived products hidden from public list/detail/reviews/categories/flash-sale, admin sees them with GET /api/products?includeArchived=true
+- Friendly errors everywhere: raw Prisma/DB error text is logged server-side only, clients get a plain message (P2025→404, P2003→409, P2002→409); JSON 404/error handlers
+- Order fulfilment fix: cancelling a mixed PREORDER order now restores stock for its non-preorder items; concurrent status change returns friendly 409
+- Products list pagination (?page=&limit=, cap 100, default limit 100, additive total/page/limit/totalPages, `data` array unchanged); Cache-Control s-maxage=60 on unauthenticated public product/category/flash-sale GETs (never on admin/includeArchived responses); single-query session+role auth; removed dead unauthenticated src/routes/oder.routes.ts
 ### v1.3.0 — 9 December 2026
 - Typography: Inter + Hind Siliguri (Bangla) via next/font, readable sizes/line-height
 - Light mode enforced app-wide (color-scheme: light, no dark media query) so phone dark mode cannot break layout

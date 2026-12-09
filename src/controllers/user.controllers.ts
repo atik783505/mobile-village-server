@@ -1,25 +1,37 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import { serverError } from '../utils/errors';
+import { parsePagination } from '../utils/validate';
 
 // Admin — সব user দেখা (sensitive fields বাদ দিয়ে)
 export const getUsers = async (req: Request, res: Response) => {
   try {
-    const users = await prisma.user.findMany({
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        emailVerified: true,
-        image: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    // ?page=&limit= (default limit 500, cap 500; total/page/limit/
+    // totalPages additive, `data` array shape unchanged)
+    const { page, limit, skip } = parsePagination(req.query as Record<string, unknown>);
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          emailVerified: true,
+          image: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        skip, take: limit,
+      }),
+      prisma.user.count(),
+    ]);
 
-    res.status(200).json({ success: true, count: users.length, data: users });
+    res.status(200).json({
+      success: true, count: users.length, total, page, limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)), data: users,
+    });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -38,7 +50,7 @@ export const getMe = async (req: Request, res: Response) => {
     });
     return res.status(200).json({ success: true, data: { ...user, phone: lastOrder?.phone ?? null, address: lastOrder?.shippingAddress ?? null } });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -70,6 +82,6 @@ export const updateMe = async (req: Request, res: Response) => {
     });
     return res.status(200).json({ success: true, message: 'Profile updated.', data: user });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };

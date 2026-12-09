@@ -1,5 +1,26 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import { serverError } from '../utils/errors';
+import { effectivePrice, hasActiveDiscount } from '../utils/validate';
+
+// Cart view of a product: an expired/invalid sale no longer shows as a
+// discount (discountPrice null), and `effectivePrice` is what checkout
+// will charge — so cart and order totals always agree.
+function presentCart<T extends { items: Array<{ product: any }> }>(cart: T | null): T | null {
+  if (!cart) return cart;
+  const now = new Date();
+  return {
+    ...cart,
+    items: cart.items.map((item) => ({
+      ...item,
+      product: {
+        ...item.product,
+        discountPrice: hasActiveDiscount(item.product, now) ? item.product.discountPrice : null,
+        effectivePrice: effectivePrice(item.product, now),
+      },
+    })),
+  };
+}
 
 // ১. User এর cart fetch করা
 export const getCart = async (req: Request, res: Response) => {
@@ -24,9 +45,9 @@ export const getCart = async (req: Request, res: Response) => {
       });
     }
 
-    return res.status(200).json({ success: true, data: cart });
+    return res.status(200).json({ success: true, data: presentCart(cart) });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -45,8 +66,16 @@ export const addToCart = async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
-    if (!product.isAvailable || product.stock <= 0) {
+    const qty = Number(quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 999) {
+      return res.status(400).json({ success: false, message: 'Quantity must be at least 1.' });
+    }
+    if (!product.isAvailable) {
       return res.status(400).json({ success: false, message: 'Product is not available.' });
+    }
+    // Preorder products can be added with zero stock.
+    if (!product.isPreorder && product.stock <= 0) {
+      return res.status(400).json({ success: false, message: 'Product is out of stock.' });
     }
 
     let cart = await prisma.cart.findUnique({ where: { userId } });
@@ -58,7 +87,12 @@ export const addToCart = async (req: Request, res: Response) => {
       where: { cartId: cart.id, productId },
     });
 
-    const qty = parseInt(quantity, 10);
+    if (!product.isPreorder && (existingItem?.quantity ?? 0) + qty > product.stock) {
+      return res.status(400).json({
+        success: false,
+        message: `"${product.name}" has only ${product.stock} units left.`,
+      });
+    }
 
     if (existingItem) {
       await prisma.cartItem.update({
@@ -79,10 +113,10 @@ export const addToCart = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       message: 'Product added to cart successfully!',
-      data: updatedCart,
+      data: presentCart(updatedCart),
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -115,10 +149,10 @@ export const removeFromCart = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       message: 'Item removed from cart successfully!',
-      data: updatedCart,
+      data: presentCart(updatedCart),
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -139,19 +173,37 @@ export const syncCart = async (req: Request, res: Response) => {
 
     const cartId = cart.id;
 
+    // Merge duplicates, drop invalid quantities.
+    const qtyByProduct = new Map<string, number>();
+    for (const i of items) {
+      const qty = Number(i?.quantity);
+      if (!i?.productId || !Number.isInteger(qty) || qty < 1 || qty > 999) continue;
+      qtyByProduct.set(String(i.productId), (qtyByProduct.get(String(i.productId)) ?? 0) + qty);
+    }
+    if (qtyByProduct.size === 0) {
+      return res.status(400).json({ success: false, message: 'Invalid cart items.' });
+    }
+    const syncItems = [...qtyByProduct.entries()].map(([productId, quantity]) => ({ productId, quantity }));
+
+    // Skip products that no longer exist or were archived, instead of
+    // failing the whole sync on a foreign-key error.
+    const validProducts = await prisma.product.findMany({
+      where: { id: { in: syncItems.map((i) => i.productId) }, isAvailable: true },
+      select: { id: true },
+    });
+    const validIds = new Set(validProducts.map((v) => v.id));
+    const toSync = syncItems.filter((i) => validIds.has(i.productId));
+
     // Existing items একবারে fetch করো — N+1 এড়াতে
-    const productIds = items.map((i: any) => i.productId as string);
+    const productIds = toSync.map((i) => i.productId);
     const existingItems = await prisma.cartItem.findMany({
       where: { cartId, productId: { in: productIds } },
     });
     const existingMap = new Map<string, typeof existingItems[0]>(existingItems.map((i) => [i.productId, i]));
 
     await prisma.$transaction(async (tx) => {
-      for (const item of items) {
-        const { productId, quantity } = item as { productId: string; quantity: string | number };
-        if (!productId || !quantity) continue;
-
-        const qty = parseInt(String(quantity), 10);
+      for (const item of toSync) {
+        const { productId, quantity: qty } = item;
         const existing = existingMap.get(productId);
 
         if (existing) {
@@ -172,8 +224,8 @@ export const syncCart = async (req: Request, res: Response) => {
       include: { items: { include: { product: true } } },
     });
 
-    return res.status(200).json({ success: true, message: 'Cart synced successfully!', data: finalCart });
+    return res.status(200).json({ success: true, message: 'Cart synced successfully!', data: presentCart(finalCart) });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };

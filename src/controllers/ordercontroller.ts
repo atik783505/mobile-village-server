@@ -1,5 +1,10 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import { serverError } from '../utils/errors';
+import {
+  normalizeBdPhone, BD_PHONE_MESSAGE, cleanString,
+  effectivePrice, parsePagination, dhakaDayKey,
+} from '../utils/validate';
 
 const VALID_STATUSES = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'PREORDER'];
 
@@ -19,16 +24,146 @@ export function deliveryChargeFor(area: unknown): number {
   return area === 'OUTSIDE_DHAKA' ? 120 : 60;
 }
 
+// Friendly, client-safe failure raised inside a transaction (rolls back).
+class FriendlyError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function friendlyOrServerError(res: Response, error: any) {
+  if (error instanceof FriendlyError) {
+    return res.status(error.status).json({ success: false, message: error.message });
+  }
+  return serverError(res, error);
+}
+
+type OrderLine = {
+  productId: string;
+  quantity: number;
+  product: {
+    name: string; price: number; discountPrice: number | null;
+    saleEndsAt: Date | null; isPreorder: boolean; isAvailable: boolean; stock: number;
+  };
+};
+
+// Validate + normalise the shared checkout fields. Returns an error
+// message, or the cleaned values.
+function validateCheckoutFields(body: any): { error: string } | { shippingAddress: string; phone: string } {
+  const shippingAddress = cleanString(body?.shippingAddress, 500, 5);
+  if (!shippingAddress) {
+    return { error: 'Please enter your full shipping address (up to 500 characters).' };
+  }
+  const phone = normalizeBdPhone(body?.phone);
+  if (!phone) return { error: BD_PHONE_MESSAGE };
+  return { shippingAddress, phone };
+}
+
+// A supplied coupon must actually apply — never silently charge full
+// price. Invalid / inactive / expired / exhausted / minimum-not-met all
+// return a friendly 400 so the customer can fix or remove the code.
+async function resolveCoupon(
+  couponCode: unknown,
+  subtotal: number,
+): Promise<{ discountAmount: number; appliedCoupon: string | null }> {
+  if (couponCode === undefined || couponCode === null || couponCode === '') {
+    return { discountAmount: 0, appliedCoupon: null };
+  }
+  const code = cleanString(couponCode, 50);
+  if (!code) throw new FriendlyError('This coupon code is not valid. Please check it or remove it and try again.');
+
+  const coupon = await prisma.coupon.findUnique({ where: { code: code.toUpperCase() } });
+  if (!coupon || !coupon.isActive || coupon.discountPct < 1 || coupon.discountPct > 90) {
+    throw new FriendlyError('This coupon code is not valid. Please check it or remove it and try again.');
+  }
+  if (coupon.expiresAt && coupon.expiresAt <= new Date()) {
+    throw new FriendlyError('This coupon has expired. Please remove it and try again.');
+  }
+  if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) {
+    throw new FriendlyError('This coupon has reached its usage limit. Please remove it and try again.');
+  }
+  if (subtotal < coupon.minOrderAmt) {
+    throw new FriendlyError(
+      `This coupon needs a minimum order of ৳${coupon.minOrderAmt}. Please add more items or remove the coupon.`,
+    );
+  }
+  const discountAmount = Math.min(subtotal, Math.round((subtotal * coupon.discountPct) / 100));
+  return { discountAmount, appliedCoupon: coupon.code };
+}
+
+// Race-safe reservation inside the order transaction:
+// - stock: conditional decrement (only while stock >= quantity and the
+//   product is still available), so two simultaneous orders cannot
+//   oversell the last unit;
+// - coupon: conditional increment (only while active, unexpired and
+//   usedCount < usageLimit), so the last coupon use cannot be spent twice.
+// Any failure aborts the whole transaction with a friendly message.
+async function reserveStockAndCoupon(tx: any, lines: OrderLine[], appliedCoupon: string | null) {
+  for (const line of lines) {
+    if (line.product.isPreorder) continue;
+    const claimed = await tx.product.updateMany({
+      where: { id: line.productId, isAvailable: true, stock: { gte: line.quantity } },
+      data: { stock: { decrement: line.quantity } },
+    });
+    if (claimed.count === 0) {
+      const current = await tx.product.findUnique({
+        where: { id: line.productId },
+        select: { stock: true, isAvailable: true },
+      });
+      if (!current || !current.isAvailable) {
+        throw new FriendlyError(`"${line.product.name}" is no longer available. Please remove it and try again.`);
+      }
+      throw new FriendlyError(
+        current.stock > 0
+          ? `Sorry, "${line.product.name}" has only ${current.stock} unit(s) left now. Please reduce the quantity and try again.`
+          : `Sorry, "${line.product.name}" just sold out. Please remove it and try again.`,
+      );
+    }
+  }
+
+  if (appliedCoupon) {
+    // Field-to-field comparison (usedCount < usageLimit) needs raw SQL;
+    // table/column names are Prisma's defaults for the Coupon model.
+    const claimed: number = await tx.$executeRaw`
+      UPDATE "Coupon"
+      SET "usedCount" = "usedCount" + 1, "updatedAt" = NOW()
+      WHERE "code" = ${appliedCoupon}
+        AND "isActive" = true
+        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+        AND ("usageLimit" IS NULL OR "usedCount" < "usageLimit")`;
+    if (claimed === 0) {
+      throw new FriendlyError(
+        'This coupon was just used up or expired. Please remove it and place the order again.',
+      );
+    }
+  }
+}
+
+function checkLinesAvailable(lines: OrderLine[]): string | null {
+  for (const line of lines) {
+    if (!line.product.isAvailable) {
+      return `"${line.product.name}" is no longer available. Please remove it from your cart.`;
+    }
+    if (!line.product.isPreorder && line.product.stock < line.quantity) {
+      return `"${line.product.name}" has only ${line.product.stock} units left.`;
+    }
+  }
+  return null;
+}
+
 // ১. Logged-in user — DB cart থেকে order (coupon + preorder support)
 export const createOrder = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user.id as string;
-    const { shippingAddress, phone, paymentMethod = 'COD', couponCode, deliveryArea } = req.body;
+    const { paymentMethod = 'COD', couponCode, deliveryArea } = req.body ?? {};
     if (paymentMethod !== 'COD')
       return res.status(400).json({ success: false, message: 'Only Cash on Delivery (COD) is available right now.' });
 
-    if (!shippingAddress || !phone)
-      return res.status(400).json({ success: false, message: 'Shipping address and phone are required.' });
+    const fields = validateCheckoutFields(req.body);
+    if ('error' in fields) return res.status(400).json({ success: false, message: fields.error });
+    const { shippingAddress, phone } = fields;
 
     const dbUser = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
     const cart = await prisma.cart.findUnique({
@@ -39,87 +174,47 @@ export const createOrder = async (req: Request, res: Response) => {
     if (!cart || cart.items.length === 0)
       return res.status(400).json({ success: false, message: 'Your cart is empty.' });
 
-    // Stock check — skip for preorder items
-    for (const item of cart.items) {
-      if (!item.product.isPreorder && item.product.stock < item.quantity) {
-        return res.status(400).json({
-          success: false,
-          message: `"${item.product.name}" has only ${item.product.stock} units left.`,
-        });
-      }
-    }
+    const lines: OrderLine[] = cart.items.map((item) => ({
+      productId: item.productId, quantity: item.quantity, product: item.product,
+    }));
+    const unavailable = checkLinesAvailable(lines);
+    if (unavailable) return res.status(400).json({ success: false, message: unavailable });
 
-    const subtotal = cart.items.reduce((sum, item) => {
-      return sum + (item.product.discountPrice ?? item.product.price) * item.quantity;
-    }, 0);
-
-    // Coupon validation
-    let discountAmount = 0;
-    let appliedCoupon: string | null = null;
-    if (couponCode) {
-      const coupon = await prisma.coupon.findUnique({ where: { code: String(couponCode).toUpperCase() } });
-      if (coupon && coupon.isActive &&
-          (!coupon.expiresAt || coupon.expiresAt > new Date()) &&
-          (coupon.usageLimit === null || coupon.usedCount < coupon.usageLimit) &&
-          subtotal >= coupon.minOrderAmt) {
-        discountAmount = Math.round((subtotal * coupon.discountPct) / 100);
-        appliedCoupon  = coupon.code;
-      }
-    }
+    const now = new Date();
+    const subtotal = lines.reduce((sum, l) => sum + effectivePrice(l.product, now) * l.quantity, 0);
+    const { discountAmount, appliedCoupon } = await resolveCoupon(couponCode, subtotal);
 
     const deliveryCharge = deliveryChargeFor(deliveryArea);
     const totalPrice = Math.max(0, subtotal - discountAmount) + deliveryCharge;
-
-    // Determine status — if any preorder item, whole order is PREORDER
-    const hasPreorder = cart.items.some((i) => i.product.isPreorder);
-    const orderStatus = hasPreorder ? 'PREORDER' : 'PENDING';
+    const orderStatus = lines.some((l) => l.product.isPreorder) ? 'PREORDER' : 'PENDING';
 
     const order = await prisma.$transaction(async (tx) => {
+      await reserveStockAndCoupon(tx, lines, appliedCoupon);
       const newOrder = await tx.order.create({
         data: {
           userId,
-          customerName: dbUser?.name ?? 'Customer',
+          customerName: (dbUser?.name ?? 'Customer').slice(0, 100),
           totalPrice,
           discountAmount,
           couponCode: appliedCoupon,
           shippingAddress, phone, paymentMethod, orderStatus,
           items: {
-            create: cart.items.map((item) => ({
-              productId: item.productId,
-              quantity:  item.quantity,
-              price:     item.product.discountPrice ?? item.product.price,
+            create: lines.map((l) => ({
+              productId: l.productId,
+              quantity: l.quantity,
+              price: effectivePrice(l.product, now),
             })),
           },
         },
         include: { items: { include: { product: true } } },
       });
-
-      // Decrement stock only for non-preorder items
-      for (const item of cart.items) {
-        if (!item.product.isPreorder) {
-          await tx.product.update({
-            where: { id: item.productId },
-            data:  { stock: { decrement: item.quantity } },
-          });
-        }
-      }
-
       await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
-
-      // Increment coupon usage
-      if (appliedCoupon) {
-        await tx.coupon.update({
-          where: { code: appliedCoupon },
-          data:  { usedCount: { increment: 1 } },
-        });
-      }
-
       return newOrder;
     });
 
     return res.status(201).json({ success: true, message: 'Order placed!', data: { ...order, deliveryCharge } });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return friendlyOrServerError(res, error);
   }
 };
 
@@ -127,84 +222,74 @@ export const createOrder = async (req: Request, res: Response) => {
 export const createGuestOrder = async (req: Request, res: Response) => {
   try {
     const {
-      shippingAddress, phone, customerName = 'Guest Customer',
-      paymentMethod = 'COD', couponCode, deliveryArea, items,
-    } = req.body;
+      customerName: rawName, paymentMethod = 'COD', couponCode, deliveryArea, items,
+    } = req.body ?? {};
     if (paymentMethod !== 'COD')
       return res.status(400).json({ success: false, message: 'Only Cash on Delivery (COD) is available right now.' });
 
-    if (!shippingAddress || !phone)
-      return res.status(400).json({ success: false, message: 'Shipping address and phone are required.' });
+    const fields = validateCheckoutFields(req.body);
+    if ('error' in fields) return res.status(400).json({ success: false, message: fields.error });
+    const { shippingAddress, phone } = fields;
 
-    if (!items || !Array.isArray(items) || items.length === 0)
-      return res.status(400).json({ success: false, message: 'Order items are required.' });
+    const customerName =
+      rawName === undefined || rawName === null || rawName === ''
+        ? 'Guest Customer'
+        : cleanString(rawName, 100, 2);
+    if (!customerName)
+      return res.status(400).json({ success: false, message: 'Please enter your name (2–100 characters).' });
 
-    const productIds: string[] = items.map((i: any) => String(i.productId));
-    const products = await prisma.product.findMany({ where: { id: { in: productIds } } });
+    if (!items || !Array.isArray(items) || items.length === 0 || items.length > 50)
+      return res.status(400).json({ success: false, message: 'Order items are required (up to 50 items).' });
+
+    // Merge duplicate product lines so stock checks/decrements see totals.
+    const qtyByProduct = new Map<string, number>();
+    for (const item of items) {
+      const qty = Number(item?.quantity);
+      if (!item?.productId || typeof item.productId !== 'string' ||
+          !Number.isInteger(qty) || qty < 1 || qty > 999)
+        return res.status(400).json({ success: false, message: 'Each order item needs a product and a whole-number quantity of at least 1.' });
+      qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + qty);
+    }
+
+    const products = await prisma.product.findMany({ where: { id: { in: [...qtyByProduct.keys()] } } });
     const pMap = new Map<string, typeof products[0]>(products.map((p) => [p.id, p]));
 
-    for (const item of items) {
-      const product = pMap.get(item.productId);
-      if (!product) return res.status(404).json({ success: false, message: `Product not found: ${item.productId}` });
-      if (!product.isPreorder && product.stock < item.quantity)
-        return res.status(400).json({ success: false, message: `"${product.name}" has only ${product.stock} units left.` });
+    const lines: OrderLine[] = [];
+    for (const [productId, quantity] of qtyByProduct) {
+      const product = pMap.get(productId);
+      if (!product) return res.status(404).json({ success: false, message: 'One of the products in your order was not found. Please refresh and try again.' });
+      lines.push({ productId, quantity, product });
     }
+    const unavailable = checkLinesAvailable(lines);
+    if (unavailable) return res.status(400).json({ success: false, message: unavailable });
 
-    const subtotal = items.reduce((sum: number, item: any) => {
-      const p = pMap.get(item.productId)!;
-      return sum + (p.discountPrice ?? p.price) * item.quantity;
-    }, 0);
-
-    let discountAmount = 0;
-    let appliedCoupon: string | null = null;
-    if (couponCode) {
-      const coupon = await prisma.coupon.findUnique({ where: { code: String(couponCode).toUpperCase() } });
-      if (coupon && coupon.isActive &&
-          (!coupon.expiresAt || coupon.expiresAt > new Date()) &&
-          (coupon.usageLimit === null || coupon.usedCount < coupon.usageLimit) &&
-          subtotal >= coupon.minOrderAmt) {
-        discountAmount = Math.round((subtotal * coupon.discountPct) / 100);
-        appliedCoupon  = coupon.code;
-      }
-    }
+    const now = new Date();
+    const subtotal = lines.reduce((sum, l) => sum + effectivePrice(l.product, now) * l.quantity, 0);
+    const { discountAmount, appliedCoupon } = await resolveCoupon(couponCode, subtotal);
 
     const deliveryCharge = deliveryChargeFor(deliveryArea);
     const totalPrice = Math.max(0, subtotal - discountAmount) + deliveryCharge;
-    const hasPreorder = items.some((i: any) => pMap.get(i.productId)?.isPreorder);
-    const orderStatus = hasPreorder ? 'PREORDER' : 'PENDING';
+    const orderStatus = lines.some((l) => l.product.isPreorder) ? 'PREORDER' : 'PENDING';
 
     const order = await prisma.$transaction(async (tx) => {
-      const newOrder = await tx.order.create({
+      await reserveStockAndCoupon(tx, lines, appliedCoupon);
+      return tx.order.create({
         data: {
           userId: null, customerName, totalPrice, discountAmount,
           couponCode: appliedCoupon, shippingAddress, phone, paymentMethod, orderStatus,
           items: {
-            create: items.map((item: any) => {
-              const p = pMap.get(item.productId)!;
-              return { productId: item.productId, quantity: item.quantity, price: p.discountPrice ?? p.price };
-            }),
+            create: lines.map((l) => ({
+              productId: l.productId, quantity: l.quantity, price: effectivePrice(l.product, now),
+            })),
           },
         },
         include: { items: { include: { product: true } } },
       });
-
-      for (const item of items) {
-        const p = pMap.get(item.productId)!;
-        if (!p.isPreorder) {
-          await tx.product.update({ where: { id: item.productId }, data: { stock: { decrement: item.quantity } } });
-        }
-      }
-
-      if (appliedCoupon) {
-        await tx.coupon.update({ where: { code: appliedCoupon }, data: { usedCount: { increment: 1 } } });
-      }
-
-      return newOrder;
     });
 
     return res.status(201).json({ success: true, message: 'Order placed!', data: { ...order, deliveryCharge } });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return friendlyOrServerError(res, error);
   }
 };
 
@@ -219,23 +304,32 @@ export const getUserOrders = async (req: Request, res: Response) => {
     });
     return res.status(200).json({ success: true, count: orders.length, data: orders });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
-// ৪. Admin সব orders
-export const getAllOrdersForAdmin = async (_req: Request, res: Response) => {
+// ৪. Admin সব orders — ?page=&limit= (default limit 500, cap 500;
+// total/page/limit/totalPages are additive, `data` array shape unchanged)
+export const getAllOrdersForAdmin = async (req: Request, res: Response) => {
   try {
-    const orders = await prisma.order.findMany({
-      include: {
-        user:  { select: { name: true, email: true } },
-        items: { include: { product: true } },
-      },
-      orderBy: { createdAt: 'desc' },
+    const { page, limit, skip } = parsePagination(req.query as Record<string, unknown>);
+    const [orders, total] = await Promise.all([
+      prisma.order.findMany({
+        include: {
+          user:  { select: { name: true, email: true } },
+          items: { include: { product: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip, take: limit,
+      }),
+      prisma.order.count(),
+    ]);
+    return res.status(200).json({
+      success: true, count: orders.length, total, page, limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)), data: orders,
     });
-    return res.status(200).json({ success: true, count: orders.length, data: orders });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
 
@@ -274,10 +368,12 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
         where: { id: orderId, orderStatus: order.orderStatus },
         data: { orderStatus },
       });
-      if (claimed.count === 0) throw new Error('Order status changed by another request. Please refresh.');
+      if (claimed.count === 0) throw new Error('ORDER_STATUS_CONFLICT');
 
-      if (orderStatus === 'CANCELLED' && order.orderStatus !== 'PREORDER') {
-        // Stock was decremented for non-preorder items at order time.
+      if (orderStatus === 'CANCELLED') {
+        // Stock was decremented for non-preorder items at order time —
+        // including in a mixed PREORDER order — so restore those on any
+        // cancel. Preorder items were never decremented, never restored.
         for (const item of order.items) {
           if (!item.product.isPreorder) {
             await tx.product.update({
@@ -295,15 +391,23 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
 
     return res.status(200).json({ success: true, message: `Status updated to ${orderStatus}.`, data: updated });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    if (error?.message === 'ORDER_STATUS_CONFLICT') {
+      return res.status(409).json({
+        success: false,
+        message: 'This order was just updated by someone else. Please refresh and try again.',
+      });
+    }
+    return serverError(res, error, 'Could not update this order. Please try again.');
   }
 };
 
-// ৬. Admin sales report — last 14 days revenue, best sellers, low/out of stock
+// ৬. Admin sales report — last 14 days, best sellers, low/out of stock.
+// Days are bucketed in Asia/Dhaka (UTC+6). `totalRevenue` keeps its old
+// meaning (all non-cancelled orders); `deliveredRevenue` counts only
+// DELIVERED orders, i.e. money actually collected via COD.
 export const getSalesReport = async (_req: Request, res: Response) => {
   try {
-    const since = new Date();
-    since.setDate(since.getDate() - 14);
+    const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
 
     const recentOrders = await prisma.order.findMany({
       where: { createdAt: { gte: since }, orderStatus: { notIn: ['CANCELLED'] } },
@@ -311,11 +415,18 @@ export const getSalesReport = async (_req: Request, res: Response) => {
       orderBy: { createdAt: 'asc' },
     });
 
-    // Revenue by day
     const revenueByDay: Record<string, number> = {};
+    const deliveredRevenueByDay: Record<string, number> = {};
+    let deliveredRevenue = 0;
+    let deliveredOrderCount = 0;
     for (const order of recentOrders) {
-      const day = order.createdAt.toISOString().slice(0, 10);
+      const day = dhakaDayKey(order.createdAt);
       revenueByDay[day] = (revenueByDay[day] ?? 0) + order.totalPrice;
+      if (order.orderStatus === 'DELIVERED') {
+        deliveredRevenue += order.totalPrice;
+        deliveredOrderCount += 1;
+        deliveredRevenueByDay[day] = (deliveredRevenueByDay[day] ?? 0) + order.totalPrice;
+      }
     }
 
     // Best sellers by quantity
@@ -336,17 +447,23 @@ export const getSalesReport = async (_req: Request, res: Response) => {
     const bestSellers = topProducts.map((p) => ({ ...p, qtySold: qtySold[p.id] ?? 0 }))
       .sort((a, b) => b.qtySold - a.qtySold);
 
-    // Stock alerts
-    const lowStock  = await prisma.product.findMany({ where: { stock: { gt: 0, lte: 5 } }, select: { id: true, name: true, stock: true } });
-    const outOfStock = await prisma.product.findMany({ where: { stock: { lte: 0 } }, select: { id: true, name: true, stock: true } });
+    // Stock alerts (archived products excluded)
+    const [lowStock, outOfStock] = await Promise.all([
+      prisma.product.findMany({ where: { isAvailable: true, stock: { gt: 0, lte: 5 } }, select: { id: true, name: true, stock: true } }),
+      prisma.product.findMany({ where: { isAvailable: true, stock: { lte: 0 } }, select: { id: true, name: true, stock: true } }),
+    ]);
 
     const totalRevenue = recentOrders.reduce((s, o) => s + o.totalPrice, 0);
 
     return res.status(200).json({
       success: true,
-      data: { revenueByDay, bestSellers, lowStock, outOfStock, totalRevenue, orderCount: recentOrders.length },
+      data: {
+        revenueByDay, deliveredRevenueByDay, bestSellers, lowStock, outOfStock,
+        totalRevenue, deliveredRevenue, deliveredOrderCount,
+        orderCount: recentOrders.length,
+      },
     });
   } catch (error: any) {
-    return res.status(500).json({ success: false, message: error.message });
+    return serverError(res, error);
   }
 };
