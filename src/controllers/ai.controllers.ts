@@ -143,6 +143,13 @@ async function matchProducts(message: string): Promise<CardProduct[]> {
   });
 
   let picked = scored.filter((s) => s.score > 0);
+  if (hint) {
+    // A clear category intent (phone/earbuds/watch…) must not return
+    // other categories just because they fit the budget.
+    picked = picked.filter((s) =>
+      hint.terms.some((t) => normalize(`${s.p.name} ${s.p.brand ?? ''} ${s.p.category}`).includes(t)),
+    );
+  }
   if (budget.max !== undefined) picked = picked.filter((s) => s.eff <= budget.max!);
   if (budget.min !== undefined) picked = picked.filter((s) => s.eff >= budget.min!);
   picked.sort((a, b) => b.score - a.score || a.eff - b.eff);
