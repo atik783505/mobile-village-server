@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","ignoreCommand":"bash -c 'msg=\"${VERCEL_GIT_COMMIT_MESSAGE:-$(git log -1 --pretty=%B 2>/dev/null)}\"; if echo \"$msg\" | grep -qi \"\\[skip deploy\\]\"; then echo \"[skip deploy] in commit message — skipping Vercel build\"; exit 0; else exit 1; fi'"}

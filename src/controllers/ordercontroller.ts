@@ -3,11 +3,29 @@ import prisma from '../config/prisma';
 
 const VALID_STATUSES = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'PREORDER'];
 
+// Allowed order status transitions. DELIVERED and CANCELLED are final.
+const TRANSITIONS: Record<string, string[]> = {
+  PREORDER: ['PENDING', 'CANCELLED'],
+  PENDING: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['PACKED', 'CANCELLED'],
+  PACKED: ['SHIPPED', 'CANCELLED'],
+  SHIPPED: ['DELIVERED'],
+  DELIVERED: [],
+  CANCELLED: [],
+};
+
+// Delivery charge by area (BDT). Included in totalPrice.
+export function deliveryChargeFor(area: unknown): number {
+  return area === 'OUTSIDE_DHAKA' ? 120 : 60;
+}
+
 // ১. Logged-in user — DB cart থেকে order (coupon + preorder support)
 export const createOrder = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user.id as string;
-    const { shippingAddress, phone, paymentMethod = 'COD', couponCode } = req.body;
+    const { shippingAddress, phone, paymentMethod = 'COD', couponCode, deliveryArea } = req.body;
+    if (paymentMethod !== 'COD')
+      return res.status(400).json({ success: false, message: 'Only Cash on Delivery (COD) is available right now.' });
 
     if (!shippingAddress || !phone)
       return res.status(400).json({ success: false, message: 'Shipping address and phone are required.' });
@@ -49,7 +67,8 @@ export const createOrder = async (req: Request, res: Response) => {
       }
     }
 
-    const totalPrice = Math.max(0, subtotal - discountAmount);
+    const deliveryCharge = deliveryChargeFor(deliveryArea);
+    const totalPrice = Math.max(0, subtotal - discountAmount) + deliveryCharge;
 
     // Determine status — if any preorder item, whole order is PREORDER
     const hasPreorder = cart.items.some((i) => i.product.isPreorder);
@@ -98,7 +117,7 @@ export const createOrder = async (req: Request, res: Response) => {
       return newOrder;
     });
 
-    return res.status(201).json({ success: true, message: 'Order placed!', data: order });
+    return res.status(201).json({ success: true, message: 'Order placed!', data: { ...order, deliveryCharge } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -109,8 +128,10 @@ export const createGuestOrder = async (req: Request, res: Response) => {
   try {
     const {
       shippingAddress, phone, customerName = 'Guest Customer',
-      paymentMethod = 'COD', couponCode, items,
+      paymentMethod = 'COD', couponCode, deliveryArea, items,
     } = req.body;
+    if (paymentMethod !== 'COD')
+      return res.status(400).json({ success: false, message: 'Only Cash on Delivery (COD) is available right now.' });
 
     if (!shippingAddress || !phone)
       return res.status(400).json({ success: false, message: 'Shipping address and phone are required.' });
@@ -147,7 +168,8 @@ export const createGuestOrder = async (req: Request, res: Response) => {
       }
     }
 
-    const totalPrice = Math.max(0, subtotal - discountAmount);
+    const deliveryCharge = deliveryChargeFor(deliveryArea);
+    const totalPrice = Math.max(0, subtotal - discountAmount) + deliveryCharge;
     const hasPreorder = items.some((i: any) => pMap.get(i.productId)?.isPreorder);
     const orderStatus = hasPreorder ? 'PREORDER' : 'PENDING';
 
@@ -180,7 +202,7 @@ export const createGuestOrder = async (req: Request, res: Response) => {
       return newOrder;
     });
 
-    return res.status(201).json({ success: true, message: 'Order placed!', data: order });
+    return res.status(201).json({ success: true, message: 'Order placed!', data: { ...order, deliveryCharge } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -217,7 +239,7 @@ export const getAllOrdersForAdmin = async (_req: Request, res: Response) => {
   }
 };
 
-// ৫. Admin order status update
+// ৫. Admin order status update — transitions enforced, stock restored on cancel
 export const updateOrderStatus = async (req: Request, res: Response) => {
   try {
     const orderId = req.params['orderId'] as string;
@@ -226,13 +248,49 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
     if (!orderStatus || !VALID_STATUSES.includes(orderStatus))
       return res.status(400).json({ success: false, message: `Valid statuses: ${VALID_STATUSES.join(', ')}` });
 
-    const order = await prisma.order.findUnique({ where: { id: orderId } });
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: { include: { product: true } } },
+    });
     if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
 
-    const updated = await prisma.order.update({
-      where: { id: orderId },
-      data:  { orderStatus },
-      include: { items: { include: { product: true } }, user: { select: { name: true, email: true } } },
+    if (order.orderStatus === orderStatus) {
+      // Idempotent: same status again is a no-op (no double stock restore).
+      return res.status(200).json({ success: true, message: `Order is already ${orderStatus}.`, data: order });
+    }
+
+    const allowed = TRANSITIONS[order.orderStatus] ?? [];
+    if (!allowed.includes(orderStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot move order from ${order.orderStatus} to ${orderStatus}. Allowed: ${allowed.length ? allowed.join(', ') : 'none (final status)'}.`,
+      });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // Claim the transition atomically so a concurrent cancel cannot
+      // restore stock twice.
+      const claimed = await tx.order.updateMany({
+        where: { id: orderId, orderStatus: order.orderStatus },
+        data: { orderStatus },
+      });
+      if (claimed.count === 0) throw new Error('Order status changed by another request. Please refresh.');
+
+      if (orderStatus === 'CANCELLED' && order.orderStatus !== 'PREORDER') {
+        // Stock was decremented for non-preorder items at order time.
+        for (const item of order.items) {
+          if (!item.product.isPreorder) {
+            await tx.product.update({
+              where: { id: item.productId },
+              data: { stock: { increment: item.quantity } },
+            });
+          }
+        }
+      }
+      return tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: { include: { product: true } }, user: { select: { name: true, email: true } } },
+      });
     });
 
     return res.status(200).json({ success: true, message: `Status updated to ${orderStatus}.`, data: updated });

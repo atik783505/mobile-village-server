@@ -9,6 +9,21 @@ const generateUniqueSKU = (category: string) => {
 };
 
 // GET /api/products?search=&brand=&category=&minPrice=&maxPrice=&inStock=&sortBy=
+// A review is a verified purchase when the reviewer has a DELIVERED
+// order containing the product.
+async function verifiedReviewerIds(productId: string, userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const orders = await prisma.order.findMany({
+    where: {
+      userId: { in: userIds },
+      orderStatus: 'DELIVERED',
+      items: { some: { productId } },
+    },
+    select: { userId: true },
+  });
+  return new Set(orders.map((o) => o.userId).filter(Boolean) as string[]);
+}
+
 export const getProducts = async (req: Request, res: Response) => {
   try {
     const {
@@ -89,7 +104,9 @@ export const getProductById = async (req: Request, res: Response) => {
         ? product.reviews.reduce((s, r) => s + r.rating, 0) / product.reviews.length
         : null;
 
-    return res.status(200).json({ success: true, data: { ...product, avgRating } });
+    const verified = await verifiedReviewerIds(id, product.reviews.map((r) => r.userId));
+    const reviews = product.reviews.map((r) => ({ ...r, verifiedPurchase: verified.has(r.userId) }));
+    return res.status(200).json({ success: true, data: { ...product, reviews, avgRating } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -224,7 +241,9 @@ export const getReviews = async (req: Request, res: Response) => {
       include: { user: { select: { id: true, name: true, image: true } } },
       orderBy: { createdAt: 'desc' },
     });
-    return res.status(200).json({ success: true, count: reviews.length, data: reviews });
+    const verified = await verifiedReviewerIds(productId, reviews.map((r) => r.userId));
+    const data = reviews.map((r) => ({ ...r, verifiedPurchase: verified.has(r.userId) }));
+    return res.status(200).json({ success: true, count: data.length, data });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -241,6 +260,17 @@ export const upsertReview = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Rating must be 1–5.' });
     }
 
+    const delivered = await prisma.order.findFirst({
+      where: { userId, orderStatus: 'DELIVERED', items: { some: { productId } } },
+      select: { id: true },
+    });
+    if (!delivered) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only customers whose order for this product was delivered can write a review.',
+      });
+    }
+
     const review = await prisma.review.upsert({
       where:  { userId_productId: { userId, productId } },
       update: { rating: parseInt(rating, 10), comment: comment || null },
@@ -248,7 +278,7 @@ export const upsertReview = async (req: Request, res: Response) => {
       include: { user: { select: { id: true, name: true, image: true } } },
     });
 
-    return res.status(200).json({ success: true, data: review });
+    return res.status(200).json({ success: true, data: { ...review, verifiedPurchase: true } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }

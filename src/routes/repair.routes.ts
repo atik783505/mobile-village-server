@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { createRepairBooking, getMyRepairs, getAllRepairs, updateRepairStatus } from '../controllers/repair.controllers';
-import { authMiddleware, adminMiddleware } from '../middleware/auth.middleware';
+import { authMiddleware, adminMiddleware, optionalAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
-router.post('/',                                    createRepairBooking);                       // public (optional login)
+router.post('/', optionalAuth, createRepairBooking);                       // public (optional login)
 router.get('/my',           authMiddleware,         getMyRepairs);                             // login
-router.get('/admin/all',    authMiddleware, adminMiddleware, getAllRepairs);                   // admin
-router.patch('/admin/:id',  authMiddleware, adminMiddleware, updateRepairStatus);             // admin
+router.get('/admin/all',    authMiddleware, adminMiddleware, optionalAuth, getAllRepairs);                   // admin
+router.patch('/admin/:id',  authMiddleware, adminMiddleware, optionalAuth, updateRepairStatus);             // admin
 
 export default router;

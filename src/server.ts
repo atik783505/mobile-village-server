@@ -25,13 +25,22 @@ const allowedOrigins = [
 app.use(cors({
   origin: allowedOrigins,
   credentials: true,
-  allowedHeaders: ['Content-Type', 'x-user-id'],
+  allowedHeaders: ['Content-Type', 'x-user-id', 'x-session-token'],
 }));
 
 app.use(express.json());
 
 app.get('/', (_req: Request, res: Response) => {
-  res.json({ message: 'Mobile Village Server v1.1 running!' });
+  res.json({ message: 'Mobile Village Server v1.2 running!' });
+});
+
+app.get('/api/health', async (_req: Request, res: Response) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return res.status(200).json({ ok: true, db: 'connected' });
+  } catch {
+    return res.status(503).json({ ok: false, db: 'disconnected' });
+  }
 });
 
 app.use('/api/users',     userRoutes);
