@@ -3,6 +3,10 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.6.0 — 9 December 2026
+- AI shop assistant: POST /api/ai/chat (public, rate-limited 30/10min per IP + daily cap, 5-min cache) — Bangla/Banglish/English, products matched from the real database first (budget/brand/category parsing, available only), Groq primary with Gemini fallback on limit/error, rule-based fallback listing real products when both fail; AI prices post-checked against DB rows, never invented; returns answer + product cards
+- Admin AI (admin-only): POST /api/ai/admin/description (product copy from name/specs) and /api/ai/admin/review-summary, both with rule-based fallback
+- Env: GROQ_API_KEY / GEMINI_API_KEY server-only (see .env.example); optional GROQ_MODEL / GEMINI_MODEL
 ### v1.5.0 — 9 December 2026
 - Oversell/coupon races closed: order transaction now claims stock with a conditional decrement (stock >= quantity, still available) and coupon use with a conditional increment (active, unexpired, usedCount < usageLimit); losing a race aborts the whole order with a friendly message — applies to logged-in and guest orders
 - A supplied coupon that is invalid/inactive/expired/exhausted/below its minimum now returns a friendly 400 instead of silently charging full price; coupon create/update validate discountPct 1–90 (integer), minOrderAmt >= 0, usageLimit >= 1 or null, expiresAt a valid future date, and isActive is honoured on create

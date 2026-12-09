@@ -12,6 +12,7 @@ import couponRoutes  from './routes/coupon.routes';
 import wishlistRoutes from './routes/wishlist.routes';
 import repairRoutes  from './routes/repair.routes';
 import tradeinRoutes from './routes/tradein.routes';
+import aiRoutes      from './routes/ai.routes';
 import { getCategories } from './controllers/product.controllers';
 
 const app: Application = express();
@@ -32,7 +33,7 @@ app.use(cors({
 app.use(express.json({ limit: '100kb' }));
 
 app.get('/', (_req: Request, res: Response) => {
-  res.json({ message: 'Mobile Village Server v1.5 running!' });
+  res.json({ message: 'Mobile Village Server v1.6 running!' });
 });
 
 app.get('/api/health', async (_req: Request, res: Response) => {
@@ -53,6 +54,7 @@ app.use('/api/coupons',   couponRoutes);
 app.use('/api/wishlist',  wishlistRoutes);
 app.use('/api/repairs',   repairRoutes);
 app.use('/api/trade-ins', tradeinRoutes);
+app.use('/api/ai',        aiRoutes);
 
 // Friendly JSON for unknown routes and body-parse errors — never raw
 // Express/Prisma error text or HTML.
