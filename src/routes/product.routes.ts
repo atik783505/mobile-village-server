@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  getProducts, getFlashSaleProducts, getProductById,
+  getProducts, getFlashSaleProducts, getProductById, getCategories,
   createProduct, updateProduct, deleteProduct,
   getReviews, upsertReview,
 } from '../controllers/product.controllers';
@@ -10,6 +10,7 @@ const router = Router();
 
 // Public
 router.get('/flash-sale',   getFlashSaleProducts);
+router.get('/categories',   getCategories);
 router.get('/',             getProducts);
 router.get('/:id',          getProductById);
 router.get('/:id/reviews',  getReviews);

@@ -12,6 +12,7 @@ import couponRoutes  from './routes/coupon.routes';
 import wishlistRoutes from './routes/wishlist.routes';
 import repairRoutes  from './routes/repair.routes';
 import tradeinRoutes from './routes/tradein.routes';
+import { getCategories } from './controllers/product.controllers';
 
 const app: Application = express();
 const PORT = process.env.PORT || 5000;
@@ -31,7 +32,7 @@ app.use(cors({
 app.use(express.json());
 
 app.get('/', (_req: Request, res: Response) => {
-  res.json({ message: 'Mobile Village Server v1.2 running!' });
+  res.json({ message: 'Mobile Village Server v1.3 running!' });
 });
 
 app.get('/api/health', async (_req: Request, res: Response) => {
@@ -45,6 +46,7 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 
 app.use('/api/users',     userRoutes);
 app.use('/api/products',  productRoutes);
+app.get('/api/categories', getCategories);
 app.use('/api/cart',      cartRoutes);
 app.use('/api/orders',    orderRoutes);
 app.use('/api/coupons',   couponRoutes);

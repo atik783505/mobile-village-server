@@ -62,6 +62,30 @@ export const getProducts = async (req: Request, res: Response) => {
   }
 };
 
+// GET /api/products/categories — dynamic categories derived from real products
+export const getCategories = async (_req: Request, res: Response) => {
+  try {
+    const products = await prisma.product.findMany({
+      where: { isAvailable: true },
+      select: { category: true, images: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = new Map<string, { name: string; count: number; image: string | null }>();
+    for (const prod of products) {
+      const name = (prod.category || 'Other').trim();
+      if (!name) continue;
+      const cur = map.get(name.toLowerCase()) ?? { name, count: 0, image: null };
+      cur.count += 1;
+      if (!cur.image && prod.images?.[0]) cur.image = prod.images[0];
+      map.set(name.toLowerCase(), cur);
+    }
+    const data = [...map.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    return res.status(200).json({ success: true, count: data.length, data });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 // GET /api/products/flash-sale
 export const getFlashSaleProducts = async (_req: Request, res: Response) => {
   try {
