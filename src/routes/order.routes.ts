@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   createOrder, createGuestOrder, getUserOrders,
-  getAllOrdersForAdmin, updateOrderStatus, getSalesReport,
+  getAllOrdersForAdmin, updateOrderStatus, getSalesReport, cancelMyOrder,
 } from '../controllers/ordercontroller';
 import { authMiddleware, adminMiddleware, customerMiddleware, optionalAuth, guestOrCustomerMiddleware } from '../middleware/auth.middleware';
 import { guestOrderRateLimit } from '../middleware/rate-limit.middleware';
@@ -12,6 +12,7 @@ router.post('/create',              authMiddleware, customerMiddleware,   create
 // Guest checkout; a logged-in admin presenting a token is still blocked.
 router.post('/guest',               guestOrderRateLimit, optionalAuth, guestOrCustomerMiddleware, createGuestOrder);
 router.get('/my-orders',            authMiddleware, customerMiddleware,   getUserOrders);
+router.patch('/:orderId/cancel',    authMiddleware, customerMiddleware,   cancelMyOrder);
 router.get('/admin/all',            authMiddleware, adminMiddleware,      getAllOrdersForAdmin);
 router.patch('/admin/:orderId/status', authMiddleware, adminMiddleware,   updateOrderStatus);
 router.get('/admin/reports',        authMiddleware, adminMiddleware,      getSalesReport);

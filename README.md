@@ -3,6 +3,8 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.7.1 — 10 December 2026
+- Customer order cancellation: user dashboard orders list + detail-e Cancel Order button (confirm dialog, optional reason, spinner/toast), sudhu PENDING/PREORDER status-e; CONFIRMED hole dokan-e call korte bola hoy. Server PATCH /api/orders/:orderId/cancel (token + ownership check), stock + coupon use exactly-once restore (admin cancel-eo coupon restore ekhon), cancel audit log (ke/kokhon/karon), customer cancel-o 3-cancel auto-blacklist-e gonona hoy
 ### v1.7.0 — 10 December 2026
 - Strict Bangladeshi phone validation everywhere (guest/logged-in order, repair, trade-in, profile): exactly 11 digits 01[3-9]XXXXXXXX, optional +88/88 prefix normalised; wrong length, foreign code, 010/011/012 prefix, landline or letters rejected with a Banglish message showing the 017XXXXXXXX format
 - Fake-number blacklist: BlacklistedPhone table (created lazily, no manual db push needed; model also in schema.prisma), admin page /dashboard/admin/blacklist to add/remove, order/repair/trade-in blocked with a friendly message, auto-blacklist after 3 cancelled orders from the same number (admin can remove)

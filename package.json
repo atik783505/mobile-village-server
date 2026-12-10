@@ -1,6 +1,6 @@
 {
   "name": "mobile-village-server",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Mobile Village Express API server",
   "main": "index.js",
   "scripts": {

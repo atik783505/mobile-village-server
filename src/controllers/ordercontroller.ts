@@ -336,6 +336,45 @@ export const getAllOrdersForAdmin = async (req: Request, res: Response) => {
   }
 };
 
+
+// Restore stock + coupon use exactly once on cancel (called only after the
+// atomic status claim succeeds). Preorder items were never decremented.
+async function restoreStockAndCoupon(tx: any, order: any) {
+  for (const item of order.items) {
+    if (!item.product.isPreorder) {
+      await tx.product.update({
+        where: { id: item.productId },
+        data: { stock: { increment: item.quantity } },
+      });
+    }
+  }
+  if (order.couponCode) {
+    await tx.coupon.updateMany({
+      where: { code: order.couponCode, usedCount: { gt: 0 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+  }
+}
+
+// Cancel audit log (who/when/reason), table created lazily like blacklist.
+let cancelLogReady: Promise<void> | null = null;
+async function logCancellation(orderId: string, actor: string, reason: string | null) {
+  try {
+    if (!cancelLogReady) {
+      cancelLogReady = prisma.$executeRawUnsafe(
+        'CREATE TABLE IF NOT EXISTS "OrderCancelLog" (' +
+        '"id" TEXT PRIMARY KEY, "orderId" TEXT NOT NULL, "actor" TEXT NOT NULL, ' +
+        '"reason" TEXT, "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW())',
+      ).then(() => undefined).catch((e) => { cancelLogReady = null; throw e; });
+    }
+    await cancelLogReady;
+    const { randomUUID } = await import('crypto');
+    await prisma.$executeRawUnsafe(
+      'INSERT INTO "OrderCancelLog" ("id","orderId","actor","reason") VALUES ($1,$2,$3,$4)',
+      randomUUID(), orderId, actor, reason);
+  } catch (e) { console.error('[order] cancel log failed', e); }
+}
+
 // ৫. Admin order status update — transitions enforced, stock restored on cancel
 export const updateOrderStatus = async (req: Request, res: Response) => {
   try {
@@ -373,26 +412,17 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
       });
       if (claimed.count === 0) throw new Error('ORDER_STATUS_CONFLICT');
 
-      if (orderStatus === 'CANCELLED') {
-        // Stock was decremented for non-preorder items at order time —
-        // including in a mixed PREORDER order — so restore those on any
-        // cancel. Preorder items were never decremented, never restored.
-        for (const item of order.items) {
-          if (!item.product.isPreorder) {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } },
-            });
-          }
-        }
-      }
+      if (orderStatus === 'CANCELLED') await restoreStockAndCoupon(tx, order);
       return tx.order.findUnique({
         where: { id: orderId },
         include: { items: { include: { product: true } }, user: { select: { name: true, email: true } } },
       });
     });
 
-    if (orderStatus === 'CANCELLED' && updated?.phone) await maybeAutoBlacklist(updated.phone);
+    if (orderStatus === 'CANCELLED') {
+      await logCancellation(orderId, 'admin', null);
+      if (updated?.phone) await maybeAutoBlacklist(updated.phone);
+    }
     return res.status(200).json({ success: true, message: `Status updated to ${orderStatus}.`, data: updated });
   } catch (error: any) {
     if (error?.message === 'ORDER_STATUS_CONFLICT') {
@@ -402,6 +432,62 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
       });
     }
     return serverError(res, error, 'Could not update this order. Please try again.');
+  }
+};
+
+
+// ৫খ. Customer cancels own order — only while PENDING/PREORDER (before the
+// shop confirms). After CONFIRMED they must call the shop. Stock + coupon
+// restored exactly once via the atomic claim. Customer cancels count toward
+// the same 3-cancel auto-blacklist as admin cancels (abuse protection;
+// admin can remove from blacklist).
+export const cancelMyOrder = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user.id as string;
+    const orderId = req.params['orderId'] as string;
+    const reason = req.body?.reason === undefined || req.body?.reason === null || req.body?.reason === ''
+      ? null : cleanString(req.body.reason, 300);
+    if (req.body?.reason && !reason)
+      return res.status(400).json({ success: false, message: 'Reason is too long (max 300 characters).' });
+
+    const order = await prisma.order.findFirst({
+      where: { id: orderId, userId },
+      include: { items: { include: { product: true } } },
+    });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+    if (order.orderStatus === 'CANCELLED')
+      return res.status(200).json({ success: true, message: 'Order is already cancelled.', data: order });
+    if (!['PENDING', 'PREORDER'].includes(order.orderStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Order-ti confirm hoye geche, ekhon online-e cancel kora jabe na. Dokan-e call kore cancel korun. (This order is already confirmed — please call the shop to cancel.)',
+      });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.order.updateMany({
+        where: { id: orderId, userId, orderStatus: order.orderStatus },
+        data: { orderStatus: 'CANCELLED' },
+      });
+      if (claimed.count === 0) throw new Error('ORDER_STATUS_CONFLICT');
+      await restoreStockAndCoupon(tx, order);
+      return tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: { include: { product: true } } },
+      });
+    });
+
+    await logCancellation(orderId, `customer:${userId}`, reason);
+    if (updated?.phone) await maybeAutoBlacklist(updated.phone);
+    return res.status(200).json({ success: true, message: 'Order cancelled.', data: updated });
+  } catch (error: any) {
+    if (error?.message === 'ORDER_STATUS_CONFLICT') {
+      return res.status(409).json({
+        success: false,
+        message: 'This order was just updated. Please refresh and try again.',
+      });
+    }
+    return serverError(res, error, 'Could not cancel this order. Please try again.');
   }
 };
 
