@@ -214,3 +214,11 @@ model TradeInRequest {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
+
+model BlacklistedPhone {
+  id        String   @id @default(uuid())
+  phone     String   @unique
+  reason    String?
+  createdBy String?
+  createdAt DateTime @default(now())
+}

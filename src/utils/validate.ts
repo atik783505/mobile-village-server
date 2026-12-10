@@ -11,7 +11,7 @@ export function normalizeBdPhone(value: unknown): string | null {
 }
 
 export const BD_PHONE_MESSAGE =
-  'Please enter a valid Bangladeshi mobile number (e.g. 01712345678).';
+  'Sothik Bangladeshi mobile number din — 11 digit, 01 diye shuru (jemon 01712345678). +88 thakleo cholbe.';
 
 // Trimmed string within [min, max] chars, or null when invalid.
 export function cleanString(value: unknown, max: number, min = 1): string | null {

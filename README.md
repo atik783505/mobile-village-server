@@ -3,6 +3,9 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.7.0 — 10 December 2026
+- Strict Bangladeshi phone validation everywhere (guest/logged-in order, repair, trade-in, profile): exactly 11 digits 01[3-9]XXXXXXXX, optional +88/88 prefix normalised; wrong length, foreign code, 010/011/012 prefix, landline or letters rejected with a Banglish message showing the 017XXXXXXXX format
+- Fake-number blacklist: BlacklistedPhone table (created lazily, no manual db push needed; model also in schema.prisma), admin page /dashboard/admin/blacklist to add/remove, order/repair/trade-in blocked with a friendly message, auto-blacklist after 3 cancelled orders from the same number (admin can remove)
 ### v1.6.0 — 9 December 2026
 - AI shop assistant: POST /api/ai/chat (public, rate-limited 30/10min per IP + daily cap, 5-min cache) — Bangla/Banglish/English, products matched from the real database first (budget/brand/category parsing, available only), Groq primary with Gemini fallback on limit/error, rule-based fallback listing real products when both fail; AI prices post-checked against DB rows, never invented; returns answer + product cards
 - Admin AI (admin-only): POST /api/ai/admin/description (product copy from name/specs) and /api/ai/admin/review-summary, both with rule-based fallback

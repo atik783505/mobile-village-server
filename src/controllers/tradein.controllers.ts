@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 import { serverError } from '../utils/errors';
 import { normalizeBdPhone, BD_PHONE_MESSAGE, cleanString, toFiniteNumber } from '../utils/validate';
+import { isBlacklisted, BLACKLIST_MESSAGE } from '../utils/blacklist';
 
 // POST /api/trade-ins  — login optional
 export const createTradeIn = async (req: Request, res: Response) => {
@@ -13,6 +14,7 @@ export const createTradeIn = async (req: Request, res: Response) => {
     if (!name) return res.status(400).json({ success: false, message: 'Please enter your name (2–100 characters).' });
     const phone = normalizeBdPhone(rawPhone);
     if (!phone) return res.status(400).json({ success: false, message: BD_PHONE_MESSAGE });
+    if (await isBlacklisted(phone)) return res.status(403).json({ success: false, message: BLACKLIST_MESSAGE });
     const oldModel = cleanString(rawModel, 100);
     if (!oldModel) return res.status(400).json({ success: false, message: 'Please enter your current phone model (up to 100 characters).' });
     const condition = cleanString(rawCondition, 200);

@@ -5,6 +5,7 @@ import {
   normalizeBdPhone, BD_PHONE_MESSAGE, cleanString,
   effectivePrice, parsePagination, dhakaDayKey,
 } from '../utils/validate';
+import { isBlacklisted, BLACKLIST_MESSAGE, maybeAutoBlacklist } from '../utils/blacklist';
 
 const VALID_STATUSES = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'PREORDER'];
 
@@ -164,6 +165,7 @@ export const createOrder = async (req: Request, res: Response) => {
     const fields = validateCheckoutFields(req.body);
     if ('error' in fields) return res.status(400).json({ success: false, message: fields.error });
     const { shippingAddress, phone } = fields;
+    if (await isBlacklisted(phone)) return res.status(403).json({ success: false, message: BLACKLIST_MESSAGE });
 
     const dbUser = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
     const cart = await prisma.cart.findUnique({
@@ -230,6 +232,7 @@ export const createGuestOrder = async (req: Request, res: Response) => {
     const fields = validateCheckoutFields(req.body);
     if ('error' in fields) return res.status(400).json({ success: false, message: fields.error });
     const { shippingAddress, phone } = fields;
+    if (await isBlacklisted(phone)) return res.status(403).json({ success: false, message: BLACKLIST_MESSAGE });
 
     const customerName =
       rawName === undefined || rawName === null || rawName === ''
@@ -389,6 +392,7 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
       });
     });
 
+    if (orderStatus === 'CANCELLED' && updated?.phone) await maybeAutoBlacklist(updated.phone);
     return res.status(200).json({ success: true, message: `Status updated to ${orderStatus}.`, data: updated });
   } catch (error: any) {
     if (error?.message === 'ORDER_STATUS_CONFLICT') {
