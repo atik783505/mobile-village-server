@@ -3,6 +3,9 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.10.0 — 11 December 2026
+- Admin sales chart din/mash onujayi: reports page-e Daily (last 30 days) / Monthly (last 12 months) toggle + Revenue/Orders toggle, lightweight bar chart (notun library na). Revenue sudhu DELIVERED order theke (COD collection, honest), orders cancelled bad diye; bucket Asia/Dhaka, order placed date onujayi, faka din/mash 0 dekhabe. Server GET /api/orders/admin/reports ekhon daily[] + monthly[] series dey (legacy 14-day field oporibortito).
+- Coupon code share banner: admin coupons page theke featured banner banate parbe (existing active coupon bachai, banner text, expiry, active toggle) — coupon na thakle/inactive/expired hole banner banano jabe na. Home page-er upore banner, customer tap kore code copy korte parbe (discount/min order/expiry shoho). Banner ba coupon expire/inactive/usage sesh hole public GET /api/coupons/banner auto-hide kore (data: null), dead code dekhabe na. CouponBanner table lazy-create, db push lage na. NOT deployed yet — GitHub push [skip deploy], deploy user bolle hobe.
 ### v1.9.0 — 11 December 2026
 - Full order status history log: proti status bodol (PENDING/PREORDER/CONFIRMED/PACKED/SHIPPED/DELIVERED/CANCELLED) record hoy ke (admin/customer/system), kokhon, karon/note shoho. OrderStatusHistory table lazy-create (db push lage na), order create/guest/admin status/customer cancel sob jayga theke record. API: GET /api/orders/:orderId/history (customer nijer), GET /api/orders/admin/:orderId/history, my-orders + admin list-e statusHistory, guest tracking timeline-e asol tarikh + history. UI: admin order History expand, customer timeline-e date + full history, track-order-e date. NOT deployed yet — GitHub push [skip deploy], deploy user bolle hobe.
 ### v1.8.0 — 11 December 2026

@@ -182,3 +182,155 @@ export const deleteCoupon = async (req: Request, res: Response) => {
     return serverError(res, error);
   }
 };
+
+// ── Featured coupon banner (home page share banner) ──────────────────
+// Admin creates a banner for an EXISTING coupon; the public endpoint
+// auto-hides it when the banner or the coupon expires / is inactive /
+// exhausted, so customers never see a dead code.
+import {
+  listCouponBanners, createCouponBanner, updateCouponBanner, deleteCouponBanner,
+  CouponBannerRow,
+} from '../utils/coupon-banner';
+
+async function validateBannerFields(body: any, partial: boolean):
+  Promise<{ error: string } | { data: Record<string, unknown> }> {
+  const data: Record<string, unknown> = {};
+  const has = (key: string) => body?.[key] !== undefined;
+
+  if (!partial || has('couponCode')) {
+    const code = cleanString(body?.couponCode, 50, 3);
+    if (!code) return { error: 'Coupon code din — age coupon toiri kore nin.' };
+    const coupon = await prisma.coupon.findUnique({ where: { code: code.toUpperCase() } });
+    if (!coupon) return { error: 'Ei code-e kono coupon nai — age coupon toiri korun.' };
+    if (!coupon.isActive) return { error: 'Coupon-ti inactive — age active korun.' };
+    if (coupon.expiresAt && coupon.expiresAt <= new Date())
+      return { error: 'Coupon-ti expired — notun coupon banan.' };
+    data.couponCode = coupon.code;
+  }
+
+  if (!partial || has('text')) {
+    const text = cleanString(body?.text, 160, 3);
+    if (!text) return { error: 'Banner text din (3–160 character).' };
+    data.text = text;
+  }
+
+  if (has('expiresAt')) {
+    if (body.expiresAt === null || body.expiresAt === '') {
+      data.expiresAt = null;
+    } else {
+      const expiresAt = new Date(body.expiresAt);
+      if (Number.isNaN(expiresAt.getTime()) || expiresAt <= new Date())
+        return { error: 'Banner expiry must be a valid date in the future.' };
+      data.expiresAt = expiresAt;
+    }
+  } else if (!partial) {
+    data.expiresAt = null;
+  }
+
+  if (has('isActive')) {
+    const v = body.isActive;
+    if (typeof v !== 'boolean' && !['true', 'false', '1', '0', 1, 0].includes(v))
+      return { error: 'isActive must be true or false.' };
+    data.isActive = parseBool(v);
+  } else if (!partial) {
+    data.isActive = true;
+  }
+
+  return { data };
+}
+
+// GET /api/coupons/banner — public. Latest active, unexpired banner
+// whose coupon is still valid; otherwise data: null (banner hidden).
+export const getPublicCouponBanner = async (_req: Request, res: Response) => {
+  try {
+    const banners = await listCouponBanners();
+    const now = new Date();
+    for (const banner of banners) {
+      if (!banner.isActive) continue;
+      if (banner.expiresAt && new Date(banner.expiresAt) <= now) continue;
+      const coupon = await prisma.coupon.findUnique({ where: { code: banner.couponCode } });
+      if (!coupon || !coupon.isActive) continue;
+      if (coupon.expiresAt && coupon.expiresAt <= now) continue;
+      if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) continue;
+      const endsAt = [banner.expiresAt, coupon.expiresAt]
+        .filter(Boolean)
+        .map((d) => new Date(d as any).getTime())
+        .sort((a, b) => a - b)[0];
+      return res.status(200).json({
+        success: true,
+        data: {
+          id: banner.id,
+          code: coupon.code,
+          text: banner.text,
+          discountPct: coupon.discountPct,
+          minOrderAmt: coupon.minOrderAmt,
+          expiresAt: endsAt ? new Date(endsAt).toISOString() : null,
+        },
+      });
+    }
+    return res.status(200).json({ success: true, data: null });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// GET /api/coupons/banner/admin (admin) — all banners + coupon validity
+export const getCouponBanners = async (_req: Request, res: Response) => {
+  try {
+    const banners = await listCouponBanners();
+    const now = new Date();
+    const data = await Promise.all(banners.map(async (b: CouponBannerRow) => {
+      const coupon = await prisma.coupon.findUnique({ where: { code: b.couponCode } });
+      const couponValid = !!coupon && coupon.isActive &&
+        !(coupon.expiresAt && coupon.expiresAt <= now) &&
+        !(coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit);
+      return {
+        ...b,
+        discountPct: coupon?.discountPct ?? null,
+        couponValid,
+        live: b.isActive && couponValid && !(b.expiresAt && new Date(b.expiresAt) <= now),
+      };
+    }));
+    return res.status(200).json({ success: true, count: data.length, data });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// POST /api/coupons/banner (admin)
+export const createBanner = async (req: Request, res: Response) => {
+  try {
+    const result = await validateBannerFields(req.body ?? {}, false);
+    if ('error' in result) return res.status(400).json({ success: false, message: result.error });
+    const banner = await createCouponBanner(result.data as any);
+    return res.status(201).json({ success: true, data: banner });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// PATCH /api/coupons/banner/:id (admin)
+export const updateBanner = async (req: Request, res: Response) => {
+  try {
+    const result = await validateBannerFields(req.body ?? {}, true);
+    if ('error' in result) return res.status(400).json({ success: false, message: result.error });
+    if (Object.keys(result.data).length === 0)
+      return res.status(400).json({ success: false, message: 'Nothing to update.' });
+    const updated = await updateCouponBanner(req.params['id'] as string, result.data as any);
+    if (!updated) return res.status(404).json({ success: false, message: 'Banner not found.' });
+    return res.status(200).json({ success: true, data: updated });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// DELETE /api/coupons/banner/:id (admin)
+export const deleteBanner = async (req: Request, res: Response) => {
+  try {
+    const ok = await deleteCouponBanner(req.params['id'] as string);
+    if (!ok) return res.status(404).json({ success: false, message: 'Banner not found.' });
+    return res.status(200).json({ success: true, message: 'Banner deleted.' });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};

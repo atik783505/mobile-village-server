@@ -547,20 +547,61 @@ export const cancelMyOrder = async (req: Request, res: Response) => {
   }
 };
 
-// ৬. Admin sales report — last 14 days, best sellers, low/out of stock.
-// Days are bucketed in Asia/Dhaka (UTC+6). `totalRevenue` keeps its old
-// meaning (all non-cancelled orders); `deliveredRevenue` counts only
-// DELIVERED orders, i.e. money actually collected via COD.
+// ৬. Admin sales report — daily (last 30 days) + monthly (last 12
+// months) chart series, best sellers, low/out of stock. Buckets are
+// Asia/Dhaka (UTC+6) by order placed date. Revenue is DELIVERED only
+// (COD money actually collected — honest); orders counts non-cancelled
+// orders placed. Legacy 14-day fields keep their old meaning.
 export const getSalesReport = async (_req: Request, res: Response) => {
   try {
-    const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+    const now = new Date();
+    const dhakaNow = new Date(now.getTime() + 6 * 60 * 60 * 1000);
+    // Dhaka calendar anchors (as UTC dates of the Dhaka wall clock).
+    const todayKey = dhakaNow.toISOString().slice(0, 10);
+    const [ty, tm, td] = todayKey.split('-').map(Number);
+    const dayKeys: string[] = [];
+    for (let i = 29; i >= 0; i--) {
+      dayKeys.push(new Date(Date.UTC(ty, tm - 1, td - i)).toISOString().slice(0, 10));
+    }
+    const monthKeys: string[] = [];
+    for (let i = 11; i >= 0; i--) {
+      monthKeys.push(new Date(Date.UTC(ty, tm - 1 - i, 1)).toISOString().slice(0, 7));
+    }
+    // Fetch from the start of the oldest month bucket (Dhaka) minus a
+    // day of slack; bucketing below decides what counts.
+    const [oy, om] = monthKeys[0].split('-').map(Number);
+    const since = new Date(Date.UTC(oy, om - 1, 1) - 24 * 60 * 60 * 1000);
 
-    const recentOrders = await prisma.order.findMany({
+    const orders = await prisma.order.findMany({
       where: { createdAt: { gte: since }, orderStatus: { notIn: ['CANCELLED'] } },
-      include: { items: true },
+      select: { createdAt: true, totalPrice: true, orderStatus: true },
       orderBy: { createdAt: 'asc' },
     });
 
+    type Bucket = { revenue: number; orders: number; deliveredOrders: number };
+    const dailyMap = new Map<string, Bucket>(dayKeys.map((k) => [k, { revenue: 0, orders: 0, deliveredOrders: 0 }]));
+    const monthlyMap = new Map<string, Bucket>(monthKeys.map((k) => [k, { revenue: 0, orders: 0, deliveredOrders: 0 }]));
+    for (const order of orders) {
+      const day = dhakaDayKey(order.createdAt);
+      for (const bucket of [dailyMap.get(day), monthlyMap.get(day.slice(0, 7))]) {
+        if (!bucket) continue;
+        bucket.orders += 1;
+        if (order.orderStatus === 'DELIVERED') {
+          bucket.revenue += order.totalPrice;
+          bucket.deliveredOrders += 1;
+        }
+      }
+    }
+    const daily = dayKeys.map((date) => ({ date, ...dailyMap.get(date)! }));
+    const monthly = monthKeys.map((month) => ({ month, ...monthlyMap.get(month)! }));
+
+    // Legacy last-14-days fields (unchanged meaning for older clients).
+    const since14 = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+    const recentOrders = await prisma.order.findMany({
+      where: { createdAt: { gte: since14 }, orderStatus: { notIn: ['CANCELLED'] } },
+      include: { items: true },
+      orderBy: { createdAt: 'asc' },
+    });
     const revenueByDay: Record<string, number> = {};
     const deliveredRevenueByDay: Record<string, number> = {};
     let deliveredRevenue = 0;
@@ -604,6 +645,7 @@ export const getSalesReport = async (_req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       data: {
+        daily, monthly,
         revenueByDay, deliveredRevenueByDay, bestSellers, lowStock, outOfStock,
         totalRevenue, deliveredRevenue, deliveredOrderCount,
         orderCount: recentOrders.length,
