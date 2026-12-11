@@ -1,16 +1,17 @@
 import { Router } from 'express';
 import {
   createOrder, createGuestOrder, getUserOrders,
-  getAllOrdersForAdmin, updateOrderStatus, getSalesReport, cancelMyOrder,
+  getAllOrdersForAdmin, updateOrderStatus, getSalesReport, cancelMyOrder, trackGuestOrder,
 } from '../controllers/ordercontroller';
 import { authMiddleware, adminMiddleware, customerMiddleware, optionalAuth, guestOrCustomerMiddleware } from '../middleware/auth.middleware';
-import { guestOrderRateLimit } from '../middleware/rate-limit.middleware';
+import { guestOrderRateLimit, guestTrackRateLimit } from '../middleware/rate-limit.middleware';
 
 const router = Router();
 
 router.post('/create',              authMiddleware, customerMiddleware,   createOrder);
 // Guest checkout; a logged-in admin presenting a token is still blocked.
 router.post('/guest',               guestOrderRateLimit, optionalAuth, guestOrCustomerMiddleware, createGuestOrder);
+router.post('/track',               guestTrackRateLimit, trackGuestOrder);
 router.get('/my-orders',            authMiddleware, customerMiddleware,   getUserOrders);
 router.patch('/:orderId/cancel',    authMiddleware, customerMiddleware,   cancelMyOrder);
 router.get('/admin/all',            authMiddleware, adminMiddleware,      getAllOrdersForAdmin);

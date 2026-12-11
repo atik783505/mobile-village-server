@@ -65,3 +65,10 @@ export const couponValidateRateLimit = rateLimit({
   windowMs: TEN_MINUTES,
   message: 'Too many coupon checks. Please wait a few minutes and try again.',
 });
+
+// Guest order tracking — phone + order code guessing guard.
+export const guestTrackRateLimit = rateLimit({
+  max: 10,
+  windowMs: TEN_MINUTES,
+  message: 'Onekbar try kora hoyeche. Kichukhon pore abar try korun.',
+});

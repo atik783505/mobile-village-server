@@ -557,3 +557,64 @@ export const getSalesReport = async (_req: Request, res: Response) => {
     return serverError(res, error);
   }
 };
+
+
+// Guest order tracking: phone + order ID/short code BOTH must match.
+// Phone alone never lists orders. Address/name are masked in response.
+export const trackGuestOrder = async (req: Request, res: Response) => {
+  try {
+    const phone = normalizeBdPhone(req.body?.phone);
+    if (!phone) return res.status(400).json({ success: false, message: BD_PHONE_MESSAGE });
+    const rawCode = cleanString(req.body?.orderId ?? req.body?.code, 64, 6);
+    if (!rawCode) return res.status(400).json({ success: false, message: 'Order ID / code din — order korar por je code dekhiyechilo seta.' });
+    const code = rawCode.replace(/^#/, '').trim().toLowerCase();
+    if (!/^[a-z0-9-]+$/.test(code)) return res.status(400).json({ success: false, message: 'Order ID / code thik moto din.' });
+
+    const candidates = await prisma.order.findMany({
+      where: { phone },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      include: { items: { include: { product: { select: { name: true, images: true } } } } },
+    });
+    const order = candidates.find(o => o.id.toLowerCase() === code || o.id.slice(-10).toLowerCase() === code);
+    // Same generic 404 whether phone or code is wrong (no probing).
+    if (!order) return res.status(404).json({ success: false, message: 'Ei phone number + order code diye kono order pawa jay ni. Dui tai check kore abar try korun.' });
+
+    const steps = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED'];
+    const status = order.orderStatus;
+    const currentIdx = status === 'PREORDER' ? 0 : steps.indexOf(status);
+    const timeline = steps.map((s, i) => ({
+      status: s,
+      done: status !== 'CANCELLED' && currentIdx >= i,
+      current: status !== 'CANCELLED' && currentIdx === i,
+    }));
+    const estimate =
+      status === 'DELIVERED' ? 'Order delivered hoye geche.'
+      : status === 'CANCELLED' ? 'Order cancelled.'
+      : status === 'SHIPPED' ? 'Delivery 1–2 diner moddhe asha kora jay.'
+      : 'Sadharonoto 2–4 diner moddhe delivery hoy. Dokan theke call kore confirm kora hobe.';
+    const addr = order.shippingAddress || '';
+    const maskedAddress = addr.length > 18 ? `${addr.slice(0, 10)}•••${addr.slice(-8)}` : '•••';
+    return res.json({
+      success: true,
+      data: {
+        code: order.id.slice(-10).toUpperCase(),
+        status, timeline, estimate,
+        customerName: (order.customerName || '').split(' ')[0],
+        maskedAddress,
+        phone: `${phone.slice(0, 5)}•••${phone.slice(-3)}`,
+        totalPrice: order.totalPrice,
+        discountAmount: order.discountAmount,
+        paymentMethod: order.paymentMethod,
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+        items: order.items.map(i => ({
+          name: i.product?.name ?? 'Product', quantity: i.quantity, price: i.price,
+          image: i.product?.images?.[0] ?? null,
+        })),
+      },
+    });
+  } catch (error) {
+    return serverError(res, error);
+  }
+};
