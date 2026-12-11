@@ -6,6 +6,7 @@ import {
   effectivePrice, parsePagination, dhakaDayKey,
 } from '../utils/validate';
 import { isBlacklisted, BLACKLIST_MESSAGE, maybeAutoBlacklist } from '../utils/blacklist';
+import { recordOrderStatus, getOrderHistories, getOrderHistory } from '../utils/order-history';
 
 const VALID_STATUSES = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'PREORDER'];
 
@@ -210,6 +211,10 @@ export const createOrder = async (req: Request, res: Response) => {
         },
         include: { items: { include: { product: true } } },
       });
+      await recordOrderStatus(tx, {
+        orderId: newOrder.id, fromStatus: null, toStatus: orderStatus,
+        actor: 'customer', actorId: userId, reason: 'Order placed',
+      });
       await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
       return newOrder;
     });
@@ -276,7 +281,7 @@ export const createGuestOrder = async (req: Request, res: Response) => {
 
     const order = await prisma.$transaction(async (tx) => {
       await reserveStockAndCoupon(tx, lines, appliedCoupon);
-      return tx.order.create({
+      const newOrder = await tx.order.create({
         data: {
           userId: null, customerName, totalPrice, discountAmount,
           couponCode: appliedCoupon, shippingAddress, phone, paymentMethod, orderStatus,
@@ -288,6 +293,11 @@ export const createGuestOrder = async (req: Request, res: Response) => {
         },
         include: { items: { include: { product: true } } },
       });
+      await recordOrderStatus(tx, {
+        orderId: newOrder.id, fromStatus: null, toStatus: orderStatus,
+        actor: 'customer', actorId: null, reason: 'Guest order placed',
+      });
+      return newOrder;
     });
 
     return res.status(201).json({ success: true, message: 'Order placed!', data: { ...order, deliveryCharge } });
@@ -305,7 +315,38 @@ export const getUserOrders = async (req: Request, res: Response) => {
       include: { items: { include: { product: true } } },
       orderBy: { createdAt: 'desc' },
     });
-    return res.status(200).json({ success: true, count: orders.length, data: orders });
+    const histories = await getOrderHistories(orders);
+    const data = orders.map((o) => ({ ...o, statusHistory: histories.get(o.id) ?? [] }));
+    return res.status(200).json({ success: true, count: orders.length, data });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// ৩খ. Customer — nijer ekta order-er status history (ownership check)
+export const getMyOrderHistory = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user.id as string;
+    const order = await prisma.order.findFirst({
+      where: { id: req.params['orderId'] as string, userId },
+      select: { id: true, orderStatus: true, createdAt: true, updatedAt: true },
+    });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+    return res.status(200).json({ success: true, data: await getOrderHistory(order) });
+  } catch (error: any) {
+    return serverError(res, error);
+  }
+};
+
+// ৪খ. Admin — jekono order-er status history
+export const getAdminOrderHistory = async (req: Request, res: Response) => {
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id: req.params['orderId'] as string },
+      select: { id: true, orderStatus: true, createdAt: true, updatedAt: true },
+    });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+    return res.status(200).json({ success: true, data: await getOrderHistory(order) });
   } catch (error: any) {
     return serverError(res, error);
   }
@@ -327,9 +368,11 @@ export const getAllOrdersForAdmin = async (req: Request, res: Response) => {
       }),
       prisma.order.count(),
     ]);
+    const histories = await getOrderHistories(orders);
+    const data = orders.map((o) => ({ ...o, statusHistory: histories.get(o.id) ?? [] }));
     return res.status(200).json({
       success: true, count: orders.length, total, page, limit,
-      totalPages: Math.max(1, Math.ceil(total / limit)), data: orders,
+      totalPages: Math.max(1, Math.ceil(total / limit)), data,
     });
   } catch (error: any) {
     return serverError(res, error);
@@ -380,6 +423,11 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
   try {
     const orderId = req.params['orderId'] as string;
     const { orderStatus } = req.body;
+    const rawNote = req.body?.note ?? req.body?.reason;
+    const note = rawNote === undefined || rawNote === null || rawNote === ''
+      ? null : cleanString(rawNote, 300);
+    if (rawNote && !note)
+      return res.status(400).json({ success: false, message: 'Note is too long (max 300 characters).' });
 
     if (!orderStatus || !VALID_STATUSES.includes(orderStatus))
       return res.status(400).json({ success: false, message: `Valid statuses: ${VALID_STATUSES.join(', ')}` });
@@ -413,6 +461,10 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
       if (claimed.count === 0) throw new Error('ORDER_STATUS_CONFLICT');
 
       if (orderStatus === 'CANCELLED') await restoreStockAndCoupon(tx, order);
+      await recordOrderStatus(tx, {
+        orderId, fromStatus: order.orderStatus, toStatus: orderStatus,
+        actor: 'admin', actorId: (req as any).user?.id ?? null, reason: note,
+      });
       return tx.order.findUnique({
         where: { id: orderId },
         include: { items: { include: { product: true } }, user: { select: { name: true, email: true } } },
@@ -420,7 +472,7 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
     });
 
     if (orderStatus === 'CANCELLED') {
-      await logCancellation(orderId, 'admin', null);
+      await logCancellation(orderId, 'admin', note);
       if (updated?.phone) await maybeAutoBlacklist(updated.phone);
     }
     return res.status(200).json({ success: true, message: `Status updated to ${orderStatus}.`, data: updated });
@@ -471,6 +523,10 @@ export const cancelMyOrder = async (req: Request, res: Response) => {
       });
       if (claimed.count === 0) throw new Error('ORDER_STATUS_CONFLICT');
       await restoreStockAndCoupon(tx, order);
+      await recordOrderStatus(tx, {
+        orderId, fromStatus: order.orderStatus, toStatus: 'CANCELLED',
+        actor: 'customer', actorId: userId, reason,
+      });
       return tx.order.findUnique({
         where: { id: orderId },
         include: { items: { include: { product: true } } },
@@ -583,10 +639,22 @@ export const trackGuestOrder = async (req: Request, res: Response) => {
     const steps = ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED'];
     const status = order.orderStatus;
     const currentIdx = status === 'PREORDER' ? 0 : steps.indexOf(status);
+    const history = await getOrderHistory(order);
+    const dateByStatus = new Map<string, string>();
+    for (const h of history) dateByStatus.set(h.toStatus, new Date(h.createdAt).toISOString());
+    if (!dateByStatus.has('PENDING') && !dateByStatus.has('PREORDER'))
+      dateByStatus.set(status === 'PREORDER' ? 'PREORDER' : 'PENDING', order.createdAt.toISOString());
     const timeline = steps.map((s, i) => ({
       status: s,
       done: status !== 'CANCELLED' && currentIdx >= i,
       current: status !== 'CANCELLED' && currentIdx === i,
+      at: dateByStatus.get(s) ?? null,
+    }));
+    // Guest-safe history: no actorId, admin shown as shop.
+    const publicHistory = history.map((h) => ({
+      fromStatus: h.fromStatus, toStatus: h.toStatus,
+      actor: h.actor === 'admin' ? 'shop' : h.actor,
+      reason: h.reason, createdAt: h.createdAt,
     }));
     const estimate =
       status === 'DELIVERED' ? 'Order delivered hoye geche.'
@@ -599,7 +667,7 @@ export const trackGuestOrder = async (req: Request, res: Response) => {
       success: true,
       data: {
         code: order.id.slice(-10).toUpperCase(),
-        status, timeline, estimate,
+        status, timeline, history: publicHistory, estimate,
         customerName: (order.customerName || '').split(' ')[0],
         maskedAddress,
         phone: `${phone.slice(0, 5)}•••${phone.slice(-3)}`,

@@ -3,6 +3,8 @@
 Express + Prisma API for the Mobile Village mobile phone shop. Cash on Delivery only — no online payment/EMI.
 
 ## Changelog
+### v1.9.0 — 11 December 2026
+- Full order status history log: proti status bodol (PENDING/PREORDER/CONFIRMED/PACKED/SHIPPED/DELIVERED/CANCELLED) record hoy ke (admin/customer/system), kokhon, karon/note shoho. OrderStatusHistory table lazy-create (db push lage na), order create/guest/admin status/customer cancel sob jayga theke record. API: GET /api/orders/:orderId/history (customer nijer), GET /api/orders/admin/:orderId/history, my-orders + admin list-e statusHistory, guest tracking timeline-e asol tarikh + history. UI: admin order History expand, customer timeline-e date + full history, track-order-e date. NOT deployed yet — GitHub push [skip deploy], deploy user bolle hobe.
 ### v1.8.0 — 11 December 2026
 - Guest order tracking by phone + order code (login chara): POST /api/orders/track (BD 11-digit validation, +88 normalize, phone+code both match, generic 404, rate limit 10/10min, masked address/phone), /track-order page with status timeline/items/total/estimate, navbar/footer Track link, checkout success-e code save korar nirdesh. NOT deployed yet — GitHub push [skip deploy], deploy user bolle hobe.
 ### v1.7.1 — 10 December 2026
